@@ -15,10 +15,12 @@
     "build:module": "vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "check:host-classes": "node scripts/check-host-classes.mjs $(find src -name '*.tsx')"
   },
   "dependencies": {
-    "lucide-react": "^0.424.0"
+    "lucide-react": "^0.424.0",
+    "maplibre-gl": "6.16.0"
   },
   "devDependencies": {
     "@nekazari/design-tokens": "^0.1.0-alpha.0",

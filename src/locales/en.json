@@ -86,6 +86,10 @@
     "distance": "Distance",
     "meanVra": "Mean VRA",
     "lastError": "Last error",
+    "editEntity": "Edit entity / 3D",
+    "follow": "Follow",
+    "center": "Center",
+    "clearTrail": "Clear trail",
     "scope": "The platform observes the robot and can trigger its E-Stop. Driving and missions are controlled on site; the E-Stop is released locally."
   },
   "context": {

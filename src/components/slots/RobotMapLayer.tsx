@@ -70,8 +70,8 @@ export const RobotMapLayer: React.FC<RobotMapLayerProps> = ({ viewer: propViewer
       try {
         const res = await roboticsApi.listRobots();
         fleetRobots = res.robots ?? [];
-      } catch {
-        // Non-fatal: transient network error or user lacks robotics permission.
+      } catch (err) {
+        console.warn('[robotics:map-layer] listRobots failed:', err);
         return;
       }
       if (cancelled || viewer.isDestroyed?.()) return;

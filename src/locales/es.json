@@ -86,6 +86,10 @@
     "distance": "Distancia",
     "meanVra": "VRA media",
     "lastError": "Último error",
+    "editEntity": "Editar ficha / 3D",
+    "follow": "Seguir",
+    "center": "Centrar",
+    "clearTrail": "Limpiar estela",
     "scope": "La plataforma observa el robot y puede activar su parada de emergencia. La conducción y las misiones se controlan en campo; la parada se rearma en local."
   },
   "context": {
