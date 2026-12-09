@@ -53,7 +53,8 @@ def test_robot_may_publish_state_and_only_subscribe_to_estop():
     up = next(r for r in ac["rules"] if r["id"] == f"robot-{U1}-up")
     down = next(r for r in ac["rules"] if r["id"] == f"robot-{U1}-estop")
     assert up["messages"] == ["put"] and up["flows"] == ["ingress"]
-    assert sorted(up["key_exprs"]) == sorted(f"nkz/{T}/{U1}/{c}" for c in ("telemetry", "heartbeat", "mode"))
+    assert sorted(up["key_exprs"]) == sorted(
+        f"nkz/{T}/{U1}/{c}" for c in ("telemetry", "heartbeat", "mode", "mission/status"))
     assert down["key_exprs"] == [f"nkz/{T}/{U1}/safety/estop"]
     assert set(down["messages"]) == {"declare_subscriber", "put"} and set(down["flows"]) == {"ingress", "egress"}
 

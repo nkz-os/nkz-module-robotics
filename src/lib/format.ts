@@ -1,4 +1,4 @@
-import type { EstopOut, LiveState, ZenohCredential } from '../types/robotics';
+import type { EstopOut, LiveState, RobotMode, RobotTelemetry, ZenohCredential } from '../types/robotics';
 
 export type HeartbeatView = { key: 'live.never' } | { key: 'live.online' } | { key: 'live.staleFor'; n: number };
 
@@ -28,9 +28,39 @@ export function linkKey(linkUp: boolean | null): 'live.linkUp' | 'live.linkDown'
   return linkUp ? 'live.linkUp' : 'live.linkDown';
 }
 
+/** Semantic badge intent for the 5 canonical robot modes (aligned with basabot_cockpit). */
+export function modeIntent(mode: RobotMode | null | undefined): 'default' | 'positive' | 'warning' | 'negative' | 'info' {
+  switch (mode) {
+    case 'ESTOP':
+      return 'negative';
+    case 'RECOVERY':
+      return 'warning';
+    case 'MANUAL':
+      return 'positive';
+    case 'AUTO':
+    case 'MISSION':
+      return 'info';
+    default:
+      return 'default';
+  }
+}
+
 /** Telemetry comes from the robot as-is: a missing or malformed value shows a dash, never a crash. */
 export function num(value: unknown, digits: number): string {
   return typeof value === 'number' && Number.isFinite(value) ? value.toFixed(digits) : '—';
+}
+
+/**
+ * Compute instantaneous speed readout from SI m/s (`lin_x`), falling back to `speed_kmh`.
+ * Platform data layer stays in SI m/s (MTS); UI displays field-friendly km/h + (m/s).
+ */
+export function formatSpeedPair(tel: Partial<RobotTelemetry> | null | undefined): { kmh: string; mps: string } {
+  if (!tel) return { kmh: '—', mps: '—' };
+  const linX = typeof tel.lin_x === 'number' && Number.isFinite(tel.lin_x) ? Math.abs(tel.lin_x) : null;
+  const kmhRaw = typeof tel.speed_kmh === 'number' && Number.isFinite(tel.speed_kmh) ? Math.abs(tel.speed_kmh) : null;
+  const mps = linX !== null ? linX : kmhRaw !== null ? kmhRaw / 3.6 : null;
+  if (mps === null) return { kmh: '—', mps: '—' };
+  return { kmh: (mps * 3.6).toFixed(1), mps: mps.toFixed(2) };
 }
 
 /** Settings for the robot's cloud bridge (the password is shown separately, once). */

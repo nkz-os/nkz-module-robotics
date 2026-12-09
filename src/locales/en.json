@@ -64,6 +64,7 @@
     "MANUAL": "Manual",
     "AUTO": "Auto",
     "MISSION": "Mission",
+    "RECOVERY": "Recovery",
     "ESTOP": "E-Stop"
   },
   "cockpit": {
@@ -72,6 +73,19 @@
     "speed": "Speed",
     "heading": "Heading",
     "position": "Position",
+    "trackTitle": "Live position & track",
+    "trackEmpty": "Waiting for valid GPS fix…",
+    "missionTitle": "Mission, implement & VRA",
+    "missionEmpty": "No active mission or implement telemetry yet.",
+    "missionState": "Service state",
+    "implement": "Implement",
+    "workFsm": "Work FSM",
+    "hitch": "Hitch",
+    "vraRate": "VRA rate",
+    "areaWorked": "Worked area",
+    "distance": "Distance",
+    "meanVra": "Mean VRA",
+    "lastError": "Last error",
     "scope": "The platform observes the robot and can trigger its E-Stop. Driving and missions are controlled on site; the E-Stop is released locally."
   },
   "context": {

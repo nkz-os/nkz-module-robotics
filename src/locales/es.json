@@ -64,6 +64,7 @@
     "MANUAL": "Manual",
     "AUTO": "Automático",
     "MISSION": "Misión",
+    "RECOVERY": "Recuperación",
     "ESTOP": "Parada"
   },
   "cockpit": {
@@ -72,6 +73,19 @@
     "speed": "Velocidad",
     "heading": "Rumbo",
     "position": "Posición",
+    "trackTitle": "Posición y trayectoria en vivo",
+    "trackEmpty": "Esperando señal GPS válida…",
+    "missionTitle": "Misión, apero y VRA",
+    "missionEmpty": "Sin telemetría activa de misión o apero todavía.",
+    "missionState": "Estado servicio",
+    "implement": "Apero",
+    "workFsm": "FSM labor",
+    "hitch": "Alza",
+    "vraRate": "Dosis VRA",
+    "areaWorked": "Superficie trabajada",
+    "distance": "Distancia",
+    "meanVra": "VRA media",
+    "lastError": "Último error",
     "scope": "La plataforma observa el robot y puede activar su parada de emergencia. La conducción y las misiones se controlan en campo; la parada se rearma en local."
   },
   "context": {

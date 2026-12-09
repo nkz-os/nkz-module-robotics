@@ -2,8 +2,8 @@
 Render the Zenoh router's dynamic configuration from the enrolled robots.
 
 Each robot authenticates as its device UUID and may only:
-  * put on nkz/{tenant}/{uuid}/telemetry | heartbeat | mode   (state up)
-  * subscribe to nkz/{tenant}/{uuid}/safety/estop             (E-Stop down)
+  * put on nkz/{tenant}/{uuid}/telemetry | heartbeat | mode | mission/status   (state up)
+  * subscribe to nkz/{tenant}/{uuid}/safety/estop                              (E-Stop down)
 The platform's own session (robotics-api) may put and subscribe on nkz/**.
 Everything else is denied. Zenoh key expressions cannot be templated by
 username, hence one rule set per robot. Output is deterministic (sorted) so the
@@ -18,7 +18,7 @@ from dataclasses import dataclass
 
 _UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 _TENANT = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
-STATE_CHANNELS = ("telemetry", "heartbeat", "mode")
+STATE_CHANNELS = ("telemetry", "heartbeat", "mode", "mission/status")
 ESTOP_CHANNEL = "safety/estop"
 
 
