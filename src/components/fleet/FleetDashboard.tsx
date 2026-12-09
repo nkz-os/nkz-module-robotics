@@ -6,7 +6,7 @@ import { Bot, KeyRound, OctagonX, Trash2 } from 'lucide-react';
 import { useFleet } from '../../hooks/useFleet';
 import { ApiError, roboticsApi } from '../../services/roboticsApi';
 import type { FleetRobot } from '../../types/robotics';
-import { heartbeatKey } from '../../lib/format';
+import { formatSpeedPair, heartbeatKey, modeIntent, num } from '../../lib/format';
 import { EnrollRobot } from './EnrollRobot';
 
 interface Props {
@@ -110,7 +110,14 @@ export const FleetDashboard: React.FC<Props> = ({ onOpen }) => {
                     {robot.enrollment && (
                       <Badge intent={robot.live?.online ? 'positive' : 'default'}>{t(hb.key, { n: 'n' in hb ? hb.n : 0 })}</Badge>
                     )}
-                    {robot.live?.mode && <Badge intent="info">{t(`mode.${robot.live.mode}`)}</Badge>}
+                    {robot.live?.mode && (
+                      <Badge intent={modeIntent(robot.live.mode)}>{t(`mode.${robot.live.mode}`)}</Badge>
+                    )}
+                    {robot.live?.online && robot.live.telemetry && (
+                      <span className="text-nkz-xs font-mono text-nkz-text-secondary">
+                        {num(robot.live.telemetry.battery_pct, 0)}% · {formatSpeedPair(robot.live.telemetry).kmh} km/h
+                      </span>
+                    )}
                     {robot.enrollment && <Button size="sm" onClick={() => onOpen(robot)}>{t('fleet.open')}</Button>}
                     {isAdmin && !robot.enrollment && (
                       <Button size="sm" variant="secondary" onClick={() => setEnrolling({ robot, mode: 'enroll' })}>

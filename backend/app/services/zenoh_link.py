@@ -1,11 +1,12 @@
 """
 The backend's Zenoh session (user robotics-api): live robot state in, E-Stop out.
 
-Robots publish nkz/{tenant}/{uuid}/telemetry | heartbeat | mode (robot spec,
-"Fase 4"); the platform keeps the last value per robot in memory (one backend
-replica) and fans it out to the stream listeners of that tenant and robot. The
-only command sent to a robot is the E-Stop: {"data": true} on .../safety/estop
-(the robot accepts nothing else and the platform can never clear an E-Stop).
+Robots publish nkz/{tenant}/{uuid}/telemetry | heartbeat | mode | mission/status
+(robot spec, "Fase 4" + Hito I1/I2); the platform keeps the last value per robot
+in memory (one backend replica) and fans it out to the stream listeners of that
+tenant and robot. The only command sent to a robot is the E-Stop: {"data": true}
+on .../safety/estop (the robot accepts nothing else and the platform can never
+clear an E-Stop).
 
 Zenoh callbacks run on Zenoh threads; they hand samples to the event loop with
 call_soon_threadsafe. Blocking session calls run in a thread.
@@ -25,7 +26,8 @@ logger = logging.getLogger(__name__)
 
 _UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 _TENANT = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
-VALID_MODES = ("MANUAL", "AUTO", "MISSION", "ESTOP")
+VALID_MODES = ("MANUAL", "AUTO", "MISSION", "RECOVERY", "ESTOP")
+STATE_CHANNELS = ("telemetry", "heartbeat", "mode", "mission/status")
 ONLINE_WINDOW_S = 5.0  # robots send a heartbeat every second
 ESTOP_PAYLOAD = json.dumps({"data": True})
 
@@ -44,6 +46,8 @@ class RobotLive:
     vitals_age_ms: int | None = None
     mode: str | None = None
     mode_at: float | None = None
+    mission_status: dict[str, Any] | None = None
+    mission_status_at: float | None = None
     updated_at: float = 0.0
 
 
@@ -63,10 +67,10 @@ class LiveState:
     def apply(self, key: str, payload: bytes | str, now: float | None = None) -> None:
         now = time.time() if now is None else now
         parts = key.split("/")
-        if len(parts) != 4 or parts[0] != "nkz" or not _TENANT.match(parts[1]) or not _UUID.match(parts[2]):
+        if len(parts) < 4 or parts[0] != "nkz" or not _TENANT.match(parts[1]) or not _UUID.match(parts[2]):
             return
-        tenant, uuid, channel = parts[1], parts[2], parts[3]
-        if channel not in ("telemetry", "heartbeat", "mode"):
+        tenant, uuid, channel = parts[1], parts[2], "/".join(parts[3:])
+        if channel not in STATE_CHANNELS:
             return
         try:
             data = json.loads(payload)
@@ -81,6 +85,8 @@ class LiveState:
             robot.heartbeat_at = now
             age = data.get("vitals_age_ms")
             robot.vitals_age_ms = age if isinstance(age, int) else None
+        elif channel == "mission/status":
+            robot.mission_status, robot.mission_status_at = data, now
         elif data.get("value") in VALID_MODES:
             robot.mode, robot.mode_at = data["value"], now
         else:
@@ -96,7 +102,8 @@ class LiveState:
         age = round(now - robot.heartbeat_at, 1) if robot.heartbeat_at is not None else None
         return {"online": age is not None and age <= ONLINE_WINDOW_S, "heartbeat_age_s": age,
                 "vitals_age_ms": robot.vitals_age_ms, "mode": robot.mode, "mode_at": robot.mode_at,
-                "telemetry": robot.telemetry}
+                "telemetry": robot.telemetry, "mission_status": robot.mission_status,
+                "mission_status_at": robot.mission_status_at}
 
     def subscribe(self, tenant_id: str, device_uuid: str) -> asyncio.Queue:
         q: asyncio.Queue = asyncio.Queue(maxsize=100)
@@ -160,7 +167,7 @@ class ZenohLink:
             if self._session is None:
                 try:
                     self._session = await asyncio.to_thread(self._factory)
-                    for channel in ("telemetry", "heartbeat", "mode"):
+                    for channel in STATE_CHANNELS:
                         await asyncio.to_thread(self._session.declare_subscriber, f"nkz/*/*/{channel}", on_sample)
                     backoff = 1.0
                 except Exception as exc:  # router unreachable or credentials refused: retry with backoff

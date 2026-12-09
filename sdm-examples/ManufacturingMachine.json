@@ -1,0 +1,65 @@
+{
+  "id": "urn:ngsi-ld:ManufacturingMachine:acme:3f1c2a9e-7b4d-4c1e-9a2b-1d2e3f4a5b6c",
+  "type": "ManufacturingMachine",
+  "name": {
+    "type": "Property",
+    "value": "Tartalo-01"
+  },
+  "serialNumber": {
+    "type": "Property",
+    "value": "3f1c2a9e-7b4d-4c1e-9a2b-1d2e3f4a5b6c"
+  },
+  "deviceState": {
+    "type": "Property",
+    "value": "CLAIMED"
+  },
+  "category": {
+    "type": "Property",
+    "value": "robot"
+  },
+  "location": {
+    "type": "GeoProperty",
+    "value": {
+      "type": "Point",
+      "coordinates": [
+        -1.6458,
+        42.8125
+      ]
+    },
+    "observedAt": "2025-12-09T08:00:00Z"
+  },
+  "batteryLevel": {
+    "type": "Property",
+    "value": 0.875,
+    "observedAt": "2025-12-09T08:00:00Z"
+  },
+  "speed": {
+    "type": "Property",
+    "value": 0.95,
+    "unitCode": "MTS",
+    "observedAt": "2025-12-09T08:00:00Z"
+  },
+  "heading": {
+    "type": "Property",
+    "value": 245.4,
+    "unitCode": "DD",
+    "observedAt": "2025-12-09T08:00:00Z"
+  },
+  "status": {
+    "type": "Property",
+    "value": "MISSION",
+    "observedAt": "2025-12-09T07:59:55Z"
+  },
+  "connectivityStatus": {
+    "type": "Property",
+    "value": "online",
+    "observedAt": "2025-12-09T08:00:01Z"
+  },
+  "lastHeartbeat": {
+    "type": "Property",
+    "value": {
+      "@type": "DateTime",
+      "@value": "2025-12-09T08:00:00Z"
+    }
+  }
+}

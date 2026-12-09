@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { estopView, heartbeatKey, linkKey, num, robotConfig } from './format';
+import { estopView, formatSpeedPair, heartbeatKey, linkKey, modeIntent, num, robotConfig } from './format';
 
 describe('heartbeatKey', () => {
   it('distinguishes never seen, online and stale', () => {
@@ -51,5 +51,25 @@ describe('robotConfig', () => {
     expect(text).toContain('tcp/192.0.2.10:7447');
     expect(text).toContain('nkz/acme/u1');
     expect(text).not.toContain('secret');
+  });
+});
+
+describe('formatSpeedPair', () => {
+  it('computes km/h instantaneously from SI lin_x and falls back to speed_kmh', () => {
+    expect(formatSpeedPair({ lin_x: 1.0, speed_kmh: 99.0 })).toEqual({ kmh: '3.6', mps: '1.00' });
+    expect(formatSpeedPair({ lin_x: -0.5 })).toEqual({ kmh: '1.8', mps: '0.50' });
+    expect(formatSpeedPair({ speed_kmh: 7.2 })).toEqual({ kmh: '7.2', mps: '2.00' });
+    expect(formatSpeedPair(null)).toEqual({ kmh: '—', mps: '—' });
+  });
+});
+
+describe('modeIntent', () => {
+  it('maps every canonical mode including RECOVERY to its semantic intent', () => {
+    expect(modeIntent('ESTOP')).toBe('negative');
+    expect(modeIntent('RECOVERY')).toBe('warning');
+    expect(modeIntent('MANUAL')).toBe('positive');
+    expect(modeIntent('AUTO')).toBe('info');
+    expect(modeIntent('MISSION')).toBe('info');
+    expect(modeIntent(null)).toBe('default');
   });
 });

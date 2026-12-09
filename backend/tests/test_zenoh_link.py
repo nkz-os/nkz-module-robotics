@@ -21,11 +21,23 @@ def test_state_parses_channels():
     s.apply(f"nkz/{T}/{U1}/telemetry", json.dumps(TELEMETRY).encode(), now=100.0)
     s.apply(f"nkz/{T}/{U1}/heartbeat", b'{"ts": 1, "robot_id": "x", "vitals_age_ms": 250}', now=101.0)
     s.apply(f"nkz/{T}/{U1}/mode", b'{"value": "AUTO"}', now=101.0)
+    s.apply(f"nkz/{T}/{U1}/mission/status",
+            b'{"ts": 101.5, "service_state": "MISSION_ACTIVE", "vra_rate_pct": 65.0}', now=101.5)
     r = s.get(T, U1)
     assert r.telemetry["lat"] == 42.0 and r.mode == "AUTO" and r.vitals_age_ms == 250
+    assert r.mission_status["vra_rate_pct"] == 65.0
     snap = s.snapshot(r, now=103.0)
     assert snap["online"] is True and snap["heartbeat_age_s"] == 2.0 and snap["mode"] == "AUTO"
+    assert snap["mission_status"]["service_state"] == "MISSION_ACTIVE" and snap["mission_status_at"] == 101.5
     assert s.snapshot(r, now=120.0)["online"] is False
+
+
+def test_state_accepts_recovery_mode_and_rejects_unknown_subchannels():
+    s = LiveState()
+    s.apply(f"nkz/{T}/{U1}/mode", b'{"value": "RECOVERY"}', now=50.0)
+    s.apply(f"nkz/{T}/{U1}/mission/command", b'{"action": "RTL"}', now=51.0)
+    r = s.get(T, U1)
+    assert r is not None and r.mode == "RECOVERY" and r.mission_status is None
 
 
 def test_state_ignores_garbage_and_foreign_tenant_lookup():
@@ -93,7 +105,7 @@ async def start_link(session):
 async def test_subscribes_to_state_channels():
     sess = FakeSession()
     link = await start_link(sess)
-    assert set(sess.subs) == {"nkz/*/*/telemetry", "nkz/*/*/heartbeat", "nkz/*/*/mode"}
+    assert set(sess.subs) == {"nkz/*/*/telemetry", "nkz/*/*/heartbeat", "nkz/*/*/mode", "nkz/*/*/mission/status"}
     await link.close()
     assert sess.closed
 

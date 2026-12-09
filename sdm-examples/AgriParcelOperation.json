@@ -1,0 +1,70 @@
+{
+  "id": "urn:ngsi-ld:AgriParcelOperation:acme:rover-3f1c2a9e-spray-001",
+  "type": "AgriParcelOperation",
+  "hasAgriParcel": {
+    "type": "Relationship",
+    "object": "urn:ngsi-ld:AgriParcel:acme:parcel-001"
+  },
+  "operationType": {
+    "type": "Property",
+    "value": "pesticide"
+  },
+  "plannedStartAt": {
+    "type": "Property",
+    "value": {
+      "@type": "DateTime",
+      "@value": "2025-12-09T08:00:00Z"
+    }
+  },
+  "plannedEndAt": {
+    "type": "Property",
+    "value": {
+      "@type": "DateTime",
+      "@value": "2025-12-09T08:30:00Z"
+    }
+  },
+  "status": {
+    "type": "Property",
+    "value": "finished"
+  },
+  "usesTractor": {
+    "type": "Relationship",
+    "object": "urn:ngsi-ld:ManufacturingMachine:acme:3f1c2a9e-7b4d-4c1e-9a2b-1d2e3f4a5b6c"
+  },
+  "dataProvider": {
+    "type": "Property",
+    "value": "nkz-module-robotics"
+  },
+  "startedAt": {
+    "type": "Property",
+    "value": {
+      "@type": "DateTime",
+      "@value": "2025-12-09T08:00:00Z"
+    }
+  },
+  "endedAt": {
+    "type": "Property",
+    "value": {
+      "@type": "DateTime",
+      "@value": "2025-12-09T08:30:00Z"
+    }
+  },
+  "result": {
+    "type": "Property",
+    "value": "ok"
+  },
+  "surface": {
+    "type": "Property",
+    "value": 1260.3,
+    "unitCode": "MTK"
+  },
+  "dosisAplicada": {
+    "type": "Property",
+    "value": 68.5,
+    "unitCode": "P1"
+  },
+  "notes": {
+    "type": "Property",
+    "value": "mission=spray-001; implement=mister; distance_m=840.2; active_s=910.0; zones=1"
+  }
+}
