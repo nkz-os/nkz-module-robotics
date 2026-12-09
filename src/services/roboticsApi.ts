@@ -51,6 +51,23 @@ export const roboticsApi = {
   unenroll: (uuid: string) => request<void>(`/fleet/robots/${id(uuid)}/enrollment`, { method: 'DELETE' }),
   estop: (uuid: string) => post<EstopOut>(`/fleet/robots/${id(uuid)}/estop`),
   estopAll: () => post<EstopAllOut>('/fleet/actions/estop-all'),
+  /** Read-only AgriParcel geometries for cockpit map context (degrades to [] on error). */
+  listParcels: async (): Promise<unknown[]> => {
+    try {
+      const res = await fetch(
+        `${origin()}/ngsi-ld/v1/entities?type=AgriParcel&options=keyValues&limit=200`,
+        {
+          credentials: 'include',
+          headers: { Accept: 'application/ld+json' },
+        },
+      );
+      if (!res.ok) return [];
+      const data: unknown = await res.json();
+      return Array.isArray(data) ? data : [];
+    } catch {
+      return [];
+    }
+  },
 };
 
 /** Server-Sent Events URL of one robot's live stream (cookie-authenticated, direct route). */
