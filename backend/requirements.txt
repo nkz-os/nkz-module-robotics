@@ -13,7 +13,7 @@ eclipse-zenoh==1.10.1
 
 # Credential encryption (Fernet) and cookie JWT verification for the SSE stream.
 cryptography==50.0.2
-pyjwt[crypto]==2.10.1
+pyjwt[crypto]==2.15.0
 
 # Router ACL Secret and rollout (Kubernetes API).
 kubernetes==37.0.1
