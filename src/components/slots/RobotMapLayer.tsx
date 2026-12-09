@@ -28,7 +28,7 @@ export interface RobotMapLayerProps {
 }
 
 interface StreamHandle {
-  es: EventSource;
+  source: EventSource;
   robot: Pick<FleetRobot, 'device_uuid' | 'name'>;
   trail: LatLon[];
 }
@@ -82,7 +82,7 @@ export const RobotMapLayer: React.FC<RobotMapLayerProps> = ({ viewer: propViewer
       // Close streams for unenrolled / removed robots.
       for (const [uuid, handle] of handles.entries()) {
         if (!activeIds.has(uuid)) {
-          handle.es.close();
+          handle.source.close();
           handles.delete(uuid);
           dataSource.entities.removeById(fallbackMarkerId(uuid));
           dataSource.entities.removeById(trailEntityId(uuid));
@@ -97,13 +97,13 @@ export const RobotMapLayer: React.FC<RobotMapLayerProps> = ({ viewer: propViewer
           existing.robot = { device_uuid: robot.device_uuid, name: robot.name };
           continue;
         }
-        const es = new EventSource(streamUrl(robot.device_uuid), { withCredentials: true });
+        const source = new EventSource(streamUrl(robot.device_uuid), { withCredentials: true });
         const handle: StreamHandle = {
-          es,
+          source,
           robot: { device_uuid: robot.device_uuid, name: robot.name },
           trail: [],
         };
-        es.addEventListener('state', (evt) => {
+        source.addEventListener('state', (evt) => {
           try {
             const live = JSON.parse((evt as MessageEvent).data) as LiveState;
             applyLive(handle, live);
@@ -127,7 +127,7 @@ export const RobotMapLayer: React.FC<RobotMapLayerProps> = ({ viewer: propViewer
       cancelled = true;
       window.clearInterval(refreshTimer);
       for (const handle of handles.values()) {
-        handle.es.close();
+        handle.source.close();
       }
       handles.clear();
       if (!viewer.isDestroyed?.()) {
