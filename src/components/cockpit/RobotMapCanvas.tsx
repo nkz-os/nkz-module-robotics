@@ -63,7 +63,10 @@ const FallbackTrackSvg: React.FC<{
 
   if (!latest) {
     return (
-      <div className="flex items-center justify-center w-full h-full min-h-[20rem] text-nkz-sm text-nkz-text-secondary">
+      <div
+        className="flex items-center justify-center w-full h-full text-nkz-sm text-nkz-text-secondary"
+        style={{ minHeight: '20rem' }}
+      >
         {emptyLabel}
       </div>
     );
@@ -72,7 +75,8 @@ const FallbackTrackSvg: React.FC<{
   return (
     <svg
       viewBox="0 0 320 220"
-      className="w-full h-full min-h-[20rem] bg-nkz-surface-sunken"
+      className="w-full h-full bg-nkz-surface-sunken"
+      style={{ minHeight: '20rem' }}
       role="img"
       aria-label="Live robot track"
     >
@@ -102,6 +106,8 @@ const FallbackTrackSvg: React.FC<{
   );
 };
 
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
 function createRobotMarkerElement(color: string): HTMLDivElement {
   const el = document.createElement('div');
   el.style.width = '34px';
@@ -110,10 +116,32 @@ function createRobotMarkerElement(color: string): HTMLDivElement {
   el.style.alignItems = 'center';
   el.style.justifyContent = 'center';
   el.style.pointerEvents = 'none';
-  el.innerHTML = `<svg width="34" height="34" viewBox="0 0 34 34" aria-hidden="true">
-    <circle cx="17" cy="17" r="14" fill="${color}" fill-opacity="0.22" stroke="${color}" stroke-width="2" />
-    <polygon points="17,4 25,26 17,21 9,26" fill="${color}" stroke="#FFFFFF" stroke-width="2" stroke-linejoin="round" />
-  </svg>`;
+
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('width', '34');
+  svg.setAttribute('height', '34');
+  svg.setAttribute('viewBox', '0 0 34 34');
+  svg.setAttribute('aria-hidden', 'true');
+
+  const circle = document.createElementNS(SVG_NS, 'circle');
+  circle.setAttribute('cx', '17');
+  circle.setAttribute('cy', '17');
+  circle.setAttribute('r', '14');
+  circle.setAttribute('fill', color);
+  circle.setAttribute('fill-opacity', '0.22');
+  circle.setAttribute('stroke', color);
+  circle.setAttribute('stroke-width', '2');
+
+  const poly = document.createElementNS(SVG_NS, 'polygon');
+  poly.setAttribute('points', '17,4 25,26 17,21 9,26');
+  poly.setAttribute('fill', color);
+  poly.setAttribute('stroke', '#FFFFFF');
+  poly.setAttribute('stroke-width', '2');
+  poly.setAttribute('stroke-linejoin', 'round');
+
+  svg.appendChild(circle);
+  svg.appendChild(poly);
+  el.appendChild(svg);
   return el;
 }
 
@@ -143,10 +171,10 @@ export const RobotMapCanvas: React.FC<RobotMapCanvasProps> = ({
   const markerRef = useRef<MapLibreMarker | null>(null);
   const markerElRef = useRef<HTMLDivElement | null>(null);
   const mapLibreRef = useRef<typeof import('maplibre-gl') | null>(null);
-  const mapReadyRef = useRef(false);
   const basemapIdRef = useRef<BasemapId>('pnoa');
   const hasCenteredRef = useRef(false);
 
+  const [mapReady, setMapReady] = useState(false);
   const [follow, setFollow] = useState(true);
   const [mapError, setMapError] = useState(false);
   const [parcels, setParcels] = useState<GeoJsonFeatureCollection>({ type: 'FeatureCollection', features: [] });
@@ -251,7 +279,7 @@ export const RobotMapCanvas: React.FC<RobotMapCanvasProps> = ({
             },
           });
 
-          mapReadyRef.current = true;
+          setMapReady(true);
         });
 
         mapRef.current = map;
@@ -263,7 +291,7 @@ export const RobotMapCanvas: React.FC<RobotMapCanvasProps> = ({
 
     return () => {
       cancelled = true;
-      mapReadyRef.current = false;
+      setMapReady(false);
       markerRef.current?.remove();
       markerRef.current = null;
       markerElRef.current = null;
@@ -273,26 +301,24 @@ export const RobotMapCanvas: React.FC<RobotMapCanvasProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Push AgriParcel polygons when fetched.
+  // Push AgriParcel polygons when fetched or once the map finishes loading.
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !mapReadyRef.current) return;
+    if (!map || !mapReady) return;
     const src = map.getSource('parcels') as GeoJSONSource | undefined;
     src?.setData(parcels as unknown as GeoJsonData);
-  }, [parcels]);
+  }, [parcels, mapReady]);
 
   // Update robot marker, heading, trail polyline, and follow-camera on telemetry ticks.
   useEffect(() => {
     const map = mapRef.current;
     const maplibregl = mapLibreRef.current;
-    if (!map || !maplibregl) return;
+    if (!map || !maplibregl || !mapReady) return;
 
-    if (mapReadyRef.current) {
-      const trailSrc = map.getSource('robot-trail') as GeoJSONSource | undefined;
-      trailSrc?.setData(trailToFeatureCollection(trail) as unknown as GeoJsonData);
-      if (map.getLayer('robot-trail-line')) {
-        map.setPaintProperty('robot-trail-line', 'line-color', color);
-      }
+    const trailSrc = map.getSource('robot-trail') as GeoJSONSource | undefined;
+    trailSrc?.setData(trailToFeatureCollection(trail) as unknown as GeoJsonData);
+    if (map.getLayer('robot-trail-line')) {
+      map.setPaintProperty('robot-trail-line', 'line-color', color);
     }
 
     if (!hasFix) return;
@@ -301,7 +327,7 @@ export const RobotMapCanvas: React.FC<RobotMapCanvasProps> = ({
 
     // Switch imagery source automatically if robot coordinates are in another region.
     const desiredBasemap = basemapFor(curLon, curLat);
-    if (mapReadyRef.current && desiredBasemap !== basemapIdRef.current) {
+    if (desiredBasemap !== basemapIdRef.current) {
       basemapIdRef.current = desiredBasemap;
       if (map.getLayer('basemap')) map.removeLayer('basemap');
       if (map.getSource('basemap')) map.removeSource('basemap');
@@ -334,7 +360,7 @@ export const RobotMapCanvas: React.FC<RobotMapCanvasProps> = ({
     } else if (followRef.current) {
       map.easeTo({ center: [curLon, curLat], duration: 350 });
     }
-  }, [lat, lon, hasFix, headingDeg, trail, color]);
+  }, [lat, lon, hasFix, headingDeg, trail, color, mapReady]);
 
   const handleCenter = () => {
     const map = mapRef.current;
@@ -353,7 +379,7 @@ export const RobotMapCanvas: React.FC<RobotMapCanvasProps> = ({
 
   return (
     <div className="relative w-full h-full">
-      <div ref={containerRef} className="w-full h-full min-h-[24rem]" />
+      <div ref={containerRef} className="w-full h-full" style={{ minHeight: '24rem' }} />
 
       {/* Floating top-left controls (matching GIS-routing map toolbar) */}
       <div className="absolute top-2 left-2 z-10 rounded-md bg-nkz-surface/95 border border-nkz-border p-1.5 shadow-sm">
@@ -388,7 +414,7 @@ export const RobotMapCanvas: React.FC<RobotMapCanvasProps> = ({
       </div>
 
       {!hasFix && (
-        <div className="pointer-events-none absolute bottom-3 left-3 z-10 rounded-md bg-nkz-surface/90 border border-nkz-border px-3 py-1.5 text-nkz-xs text-nkz-text-secondary">
+        <div className="pointer-events-none absolute bottom-4 left-3 z-10 rounded-md bg-nkz-surface/90 border border-nkz-border px-3 py-1.5 text-nkz-xs text-nkz-text-secondary">
           {t('cockpit.trackEmpty')}
         </div>
       )}

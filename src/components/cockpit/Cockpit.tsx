@@ -96,10 +96,10 @@ export const Cockpit: React.FC<{ uuid: string; name: string; onBack: () => void 
 
       {/* Desktop two-column split matching GIS-routing: left telemetry/params, right MapLibre map */}
       <div
-        className="grid grid-cols-1 lg:grid-cols-12 gap-3"
+        className="grid grid-cols-1 lg:grid-cols-4 gap-3"
         style={{ height: 'calc(100dvh - 11rem)', minHeight: '34rem' }}
       >
-        <div className="lg:col-span-4 xl:col-span-3 flex flex-col min-h-0 overflow-y-auto space-y-3 pr-0.5">
+        <div className="lg:col-span-1 flex flex-col min-h-0 overflow-y-auto space-y-3 pr-1">
           <div className="grid grid-cols-2 gap-2">
             <MetricCard label={t('cockpit.speed')} value={speedValue} />
             <MetricCard label={t('cockpit.battery')} value={batteryValue} />
@@ -153,7 +153,10 @@ export const Cockpit: React.FC<{ uuid: string; name: string; onBack: () => void 
           </Card>
         </div>
 
-        <div className="lg:col-span-8 xl:col-span-9 relative min-h-[24rem] rounded-lg overflow-hidden border border-nkz-border bg-nkz-surface">
+        <div
+          className="lg:col-span-3 relative rounded-lg overflow-hidden border border-nkz-border bg-nkz-surface"
+          style={{ minHeight: '24rem' }}
+        >
           <RobotMapCanvas
             lat={tel?.lat}
             lon={tel?.lon}

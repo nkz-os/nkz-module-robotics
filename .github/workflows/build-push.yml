@@ -47,6 +47,12 @@ jobs:
             - name: Type check
               run: pnpm run typecheck
 
+            - name: Check host utility classes
+              if: ${{ vars.NKZ_HOST_CSS_URL != '' }}
+              env:
+                  HOST_CSS_URL: ${{ vars.NKZ_HOST_CSS_URL }}
+              run: pnpm run check:host-classes
+
             - name: Frontend tests
               run: pnpm test
 

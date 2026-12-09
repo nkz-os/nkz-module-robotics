@@ -49,4 +49,34 @@ describe('roboticsApi', () => {
     expect(err).toBeInstanceOf(ApiError);
     expect((err as InstanceType<typeof ApiError>).status).toBe(503);
   });
+
+  it('paginates AgriParcel requests across multiple pages', async () => {
+    vi.stubGlobal('window', { __ENV__: { VITE_API_URL: 'https://api.example.test' } });
+    const page1 = Array.from({ length: 200 }, (_, i) => ({ id: `p-${i}` }));
+    const page2 = [{ id: 'p-200' }, { id: 'p-201' }];
+    const f = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => page1 })
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => page2 });
+    vi.stubGlobal('fetch', f);
+
+    const { roboticsApi } = await load();
+    const parcels = await roboticsApi.listParcels();
+    expect(parcels).toHaveLength(202);
+    expect(f).toHaveBeenCalledTimes(2);
+    expect(f.mock.calls[0][0]).toContain('limit=200&offset=0');
+    expect(f.mock.calls[1][0]).toContain('limit=200&offset=200');
+  });
+
+  it('logs a warning instead of swallowing listParcels errors', async () => {
+    vi.stubGlobal('window', { __ENV__: { VITE_API_URL: 'https://api.example.test' } });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    stubFetch(502, { detail: 'bad gateway' });
+
+    const { roboticsApi } = await load();
+    const parcels = await roboticsApi.listParcels();
+    expect(parcels).toEqual([]);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('HTTP 502'));
+    warn.mockRestore();
+  });
 });
