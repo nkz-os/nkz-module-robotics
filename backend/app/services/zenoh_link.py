@@ -30,6 +30,7 @@ VALID_MODES = ("MANUAL", "AUTO", "MISSION", "RECOVERY", "ESTOP")
 STATE_CHANNELS = ("telemetry", "heartbeat", "mode", "mission/status")
 ONLINE_WINDOW_S = 5.0  # robots send a heartbeat every second
 ESTOP_PAYLOAD = json.dumps({"data": True})
+CANCEL_PAYLOAD = json.dumps({"action": "CANCEL"})
 
 
 class LinkDown(Exception):
@@ -56,6 +57,13 @@ class EstopResult:
     published: bool
     robot_connected: bool
     sent_at: float  # server clock; the robot's ESTOP counts as confirmation only if reported after this
+
+
+@dataclass(frozen=True)
+class MissionPublishResult:
+    published: bool
+    robot_connected: bool
+    sent_at: float
 
 
 @dataclass
@@ -228,6 +236,76 @@ class ZenohLink:
         logger.warning("E-Stop sent", extra={"tenant_id": tenant_id, "device_uuid": device_uuid,
                                              "robot_connected": robot_connected})
         return EstopResult(published=True, robot_connected=robot_connected, sent_at=sent_at)
+
+    async def _publish_downlink(self, tenant_id: str, device_uuid: str, channel: str,
+                                payload: str | bytes, *, urgent: bool = False) -> tuple[bool, float]:
+        if not _TENANT.match(tenant_id) or not _UUID.match(device_uuid):
+            raise ValueError("invalid robot id")
+        if not self.connected or self._session is None:
+            raise LinkDown("zenoh router not reachable")
+        key = f"nkz/{tenant_id}/{device_uuid}/{channel}"
+        session = self._session
+
+        def publish() -> tuple[bool, float]:
+            if not list(session.info.routers_zid()):
+                raise LinkDown("zenoh router not reachable")
+            pub = self._publishers.get(key)
+            fresh = pub is None
+            if fresh:
+                import zenoh
+
+                if urgent:
+                    pub = self._publishers[key] = session.declare_publisher(
+                        key, congestion_control=zenoh.CongestionControl.BLOCK,
+                        priority=zenoh.Priority.REAL_TIME, express=True)
+                else:
+                    pub = self._publishers[key] = session.declare_publisher(
+                        key, congestion_control=zenoh.CongestionControl.BLOCK)
+            sent_at = time.time()
+            pub.put(payload)
+            if fresh:
+                deadline = time.monotonic() + 0.5
+                while not pub.matching_status.matching and time.monotonic() < deadline:
+                    time.sleep(0.05)
+            return bool(pub.matching_status.matching), sent_at
+
+        try:
+            return await asyncio.to_thread(publish)
+        except LinkDown:
+            raise
+        except Exception as exc:
+            raise LinkDown(type(exc).__name__) from None
+
+    async def dispatch_mission(
+        self,
+        tenant_id: str,
+        device_uuid: str,
+        grant: dict[str, Any],
+        mission: dict[str, Any],
+        conditions: dict[str, Any] | None = None,
+    ) -> MissionPublishResult:
+        """Publish signed grant + mission (and optional ODD conditions) to the robot."""
+        if conditions is not None:
+            await self._publish_downlink(
+                tenant_id, device_uuid, "conditions", json.dumps(conditions))
+        await self._publish_downlink(
+            tenant_id, device_uuid, "mission/grant", json.dumps(grant))
+        robot_connected, sent_at = await self._publish_downlink(
+            tenant_id, device_uuid, "mission/submit", json.dumps(mission))
+        logger.info("Signed mission dispatched", extra={
+            "tenant_id": tenant_id, "device_uuid": device_uuid,
+            "mission_id": mission.get("id"), "robot_connected": robot_connected,
+        })
+        return MissionPublishResult(published=True, robot_connected=robot_connected, sent_at=sent_at)
+
+    async def cancel_mission(self, tenant_id: str, device_uuid: str) -> MissionPublishResult:
+        """Publish strict {"action": "CANCEL"} on mission/cancel."""
+        robot_connected, sent_at = await self._publish_downlink(
+            tenant_id, device_uuid, "mission/cancel", CANCEL_PAYLOAD, urgent=True)
+        logger.warning("Mission cancel sent", extra={
+            "tenant_id": tenant_id, "device_uuid": device_uuid, "robot_connected": robot_connected,
+        })
+        return MissionPublishResult(published=True, robot_connected=robot_connected, sent_at=sent_at)
 
     async def close(self) -> None:
         if self._task:

@@ -10,6 +10,7 @@ from app.config import Settings
 from app.db.session import Database
 from app.services.acl_apply import AclApplier
 from app.services.credentials import CredentialBox
+from app.services.mission_dispatch import MissionSigner
 from app.services.vpn_client import VpnClient
 from app.services.zenoh_link import ZenohLink
 
@@ -23,6 +24,7 @@ class Services:
     vpn: VpnClient
     box: CredentialBox
     orion: Callable[[str], OrionClient]  # tenant_id -> client (caller closes it)
+    signer: MissionSigner | None = None
     background: set = field(default_factory=set)  # running background tasks (kept referenced)
 
 

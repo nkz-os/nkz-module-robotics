@@ -25,6 +25,7 @@ from app.deps import Services
 from app.logging_setup import configure_logging
 from app.services.acl_apply import AclApplier
 from app.services.credentials import CredentialBox
+from app.services.mission_dispatch import MissionSigner
 from app.services.vpn_client import VpnClient
 from app.services.zenoh_link import LiveState, ZenohLink
 
@@ -35,12 +36,18 @@ async def build_services(settings: Settings) -> Services:
     db = await Database.connect(settings.postgres_url)
     link = ZenohLink(settings.zenoh_router_endpoint, settings.zenoh_service_user, settings.zenoh_service_password,
                      LiveState())
+    signer = (
+        MissionSigner(settings.mission_issuer_key_id, settings.mission_issuer_private_key_hex)
+        if settings.mission_issuer_private_key_hex.strip()
+        else None
+    )
     return Services(
         settings=settings, db=db, link=link,
         applier=AclApplier(settings.k8s_namespace, settings.zenoh_acl_secret, settings.zenoh_deployment),
         vpn=VpnClient(settings.vpn_internal_url, settings.internal_service_secret),
         box=CredentialBox(settings.credential_key),
         orion=lambda tenant: OrionClient(tenant),
+        signer=signer,
     )
 
 

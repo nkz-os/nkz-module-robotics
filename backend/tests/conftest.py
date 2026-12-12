@@ -118,6 +118,8 @@ class FakeLink:
         self.state = LiveState()
         self.connected = True
         self.estops: list[tuple[str, str]] = []
+        self.dispatches: list[tuple[str, str, dict, dict, dict | None]] = []
+        self.cancels: list[tuple[str, str]] = []
         self.robot_connected = True
         self.delay = 0.0
 
@@ -132,6 +134,26 @@ class FakeLink:
             await asyncio.sleep(self.delay)
         self.estops.append((tenant_id, device_uuid))
         return EstopResult(published=True, robot_connected=self.robot_connected, sent_at=time.time())
+
+    async def dispatch_mission(self, tenant_id, device_uuid, grant, mission, conditions=None):
+        import time
+
+        from app.services.zenoh_link import LinkDown, MissionPublishResult
+
+        if not self.connected:
+            raise LinkDown("down")
+        self.dispatches.append((tenant_id, device_uuid, grant, mission, conditions))
+        return MissionPublishResult(published=True, robot_connected=self.robot_connected, sent_at=time.time())
+
+    async def cancel_mission(self, tenant_id, device_uuid):
+        import time
+
+        from app.services.zenoh_link import LinkDown, MissionPublishResult
+
+        if not self.connected:
+            raise LinkDown("down")
+        self.cancels.append((tenant_id, device_uuid))
+        return MissionPublishResult(published=True, robot_connected=self.robot_connected, sent_at=time.time())
 
 
 @pytest.fixture(autouse=True)

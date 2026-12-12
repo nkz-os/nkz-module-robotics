@@ -4,6 +4,8 @@ Render the Zenoh router's dynamic configuration from the enrolled robots.
 Each robot authenticates as its device UUID and may only:
   * put on nkz/{tenant}/{uuid}/telemetry | heartbeat | mode | mission/status   (state up)
   * subscribe to nkz/{tenant}/{uuid}/safety/estop                              (E-Stop down)
+  * subscribe to nkz/{tenant}/{uuid}/mission/grant | mission/submit |
+    mission/cancel | conditions                                                (signed missions down)
 The platform's own session (robotics-api) may put and subscribe on nkz/**.
 Everything else is denied. Zenoh key expressions cannot be templated by
 username, hence one rule set per robot. Output is deterministic (sorted) so the
@@ -20,6 +22,7 @@ _UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{1
 _TENANT = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 STATE_CHANNELS = ("telemetry", "heartbeat", "mode", "mission/status")
 ESTOP_CHANNEL = "safety/estop"
+MISSION_DOWN_CHANNELS = ("mission/grant", "mission/submit", "mission/cancel", "conditions")
 
 
 @dataclass(frozen=True)
@@ -70,8 +73,15 @@ def render(robots: list[RobotCred], service_user: str, service_password: str) ->
         rules.append({"id": f"robot-{r.device_uuid}-estop", "messages": ["declare_subscriber", "put"],
                       "flows": ["ingress", "egress"], "permission": "allow",
                       "key_exprs": [f"{prefix}/{ESTOP_CHANNEL}"]})
+        rules.append({"id": f"robot-{r.device_uuid}-mission-down", "messages": ["declare_subscriber"],
+                      "flows": ["ingress"], "permission": "allow",
+                      "key_exprs": [f"{prefix}/{c}" for c in MISSION_DOWN_CHANNELS]})
+        rules.append({"id": f"robot-{r.device_uuid}-mission-egress", "messages": ["put"],
+                      "flows": ["egress"], "permission": "allow",
+                      "key_exprs": [f"{prefix}/{c}" for c in MISSION_DOWN_CHANNELS]})
         subjects.append({"id": f"robot-{r.device_uuid}", "usernames": [r.device_uuid]})
-        policies.append({"rules": [f"robot-{r.device_uuid}-up", f"robot-{r.device_uuid}-estop"],
+        policies.append({"rules": [f"robot-{r.device_uuid}-up", f"robot-{r.device_uuid}-estop",
+                                   f"robot-{r.device_uuid}-mission-down", f"robot-{r.device_uuid}-mission-egress"],
                          "subjects": [f"robot-{r.device_uuid}"]})
     access_control = {"enabled": True, "default_permission": "deny", "rules": rules,
                       "subjects": subjects, "policies": policies}

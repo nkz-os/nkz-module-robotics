@@ -1,1 +1,39 @@
-{}
+{
+  "enroll": {
+    "issuerKeys": "Clau pública Ed25519 de signatura de missions (/etc/nekazari/issuer_keys.json):"
+  },
+  "cockpit": {
+    "scope": "La plataforma observa el robot, envia missions signades des de GIS-Routing i pot activar la parada d'emergència. La conducció manual i el rearmament són locals."
+  },
+  "dispatch": {
+    "title": "Enviar missió signada",
+    "refresh": "Actualitzar",
+    "noOperations": "No hi ha operacions de GIS-Routing amb ruta. Planifica una ruta primer a GIS Routing.",
+    "operation": "Operació planificada (GIS Routing)",
+    "labour": "Tasca",
+    "implement": "Eina",
+    "maxSpeed": "Velocitat màx. (m/s)",
+    "windowMin": "Finestra grant (min)",
+    "policy": "En perdre autoritat",
+    "send": "Signar i enviar",
+    "cancel": "Cancel·lar missió",
+    "sentOnline": "Missió signada {{id}} enviada ({{n}} punts).",
+    "sentOffline": "Missió signada {{id}} publicada (robot desconnectat).",
+    "summary": "{{wp}} punts · {{ko}} exclusions",
+    "cancelSent": "Cancel·lació de missió enviada al robot.",
+    "cancelFailed": "No s'ha pogut cancel·lar la missió — usa la parada d'emergència local.",
+    "loadError": "No s'han pogut carregar les operacions planificades.",
+    "unavailable": "Enviament de missions no disponible.",
+    "failed": "No s'ha pogut enviar la missió.",
+    "conditionsTitle": "Condicions de camp (confirmar abans d'enviar)",
+    "tempero": "Tempero",
+    "weather": "Temps",
+    "vegetation": "Vegetació",
+    "selectRequired": "— Seleccionar —",
+    "overrideReason": "Motiu d'anul·lació obligatori ({{gate}})",
+    "overridePlaceholder": "Explica per què és segur operar en aquesta condició",
+    "requireLocalEngage": "Exigir confirmació física local al rover abans de moure's",
+    "confirmConditionsHint": "Selecciona operació, tasca, eina i les tres condicions de camp per habilitar l'enviament.",
+    "cancelNotReceived": "El robot NO ha rebut la cancel·lació (sense connexió) — usa la parada d'emergència local."
+  }
+}

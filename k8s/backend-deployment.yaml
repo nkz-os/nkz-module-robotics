@@ -80,6 +80,12 @@ spec:
                 secretKeyRef:
                   name: robotics-module-secrets
                   key: zenoh-service-password
+            - name: MISSION_ISSUER_PRIVATE_KEY_HEX
+              valueFrom:
+                secretKeyRef:
+                  name: robotics-module-secrets
+                  key: mission-issuer-private-key
+                  optional: true
             - name: HMAC_SECRET
               valueFrom:
                 secretKeyRef:

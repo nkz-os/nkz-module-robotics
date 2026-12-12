@@ -7,21 +7,32 @@ restricted. Enroll / rotate / unenroll: TenantAdmin, PlatformAdmin.
 
 import asyncio
 import logging
+from typing import Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
-from pydantic import BaseModel
+import httpx
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from pydantic import BaseModel, Field
 
 from app.db.repo import EnrollmentRepo
 from app.deps import Services, get_services
 from app.middleware import AuthContext, require_roles
 from app.services import enrollment
+from app.services.mission_dispatch import (
+    IMPLEMENTS,
+    LABOURS,
+    POLICIES,
+    MissionBuildError,
+    _orion_attr,
+    translate_operation_to_bundle,
+)
 from app.services.zenoh_link import LinkDown
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/fleet", tags=["fleet"])
 
 _viewer = require_roles("Farmer", "TechnicalConsultant", "TenantAdmin", "PlatformAdmin")
+_operator = require_roles("Farmer", "TenantAdmin", "PlatformAdmin")
 _admin = require_roles("TenantAdmin", "PlatformAdmin")
 
 
@@ -36,6 +47,64 @@ class EnrollOut(BaseModel):
     device_uuid: str
     state: str
     zenoh: ZenohCredential
+    issuer_keys: dict[str, str] | None = None
+
+
+class IssuerKeysOut(BaseModel):
+    keys: dict[str, str]
+
+
+class OverrideIn(BaseModel):
+    reason: str = Field(min_length=1, max_length=240)
+
+
+class ConditionsIn(BaseModel):
+    tempero: Literal["OK", "NOT_OK"]
+    weather: Literal["CLEAR", "CLOUDY", "WINDY", "RAIN", "FOG", "SNOW"]
+    vegetation: Literal["SHORT", "MEDIUM", "TALL"]
+    source: Literal["operator_confirmed"]
+
+
+class MissionDispatchIn(BaseModel):
+    operation_id: str = Field(min_length=1)
+    labour: str | None = None
+    implement: str = "none"
+    on_authority_loss: str = "stop_and_hold"
+    max_speed: float = Field(default=1.0, gt=0.0, le=2.0)
+    window_seconds: float = Field(default=3600.0, ge=60.0, le=8 * 3600.0)
+    requires_local_engage: bool = True
+    overrides: dict[str, OverrideIn] | None = None
+    conditions: ConditionsIn
+
+
+class MissionDispatchOut(BaseModel):
+    grant_id: str
+    mission_id: str
+    operation_id: str
+    waypoint_count: int
+    keepout_count: int
+    published: bool
+    robot_connected: bool
+    sent_at: float
+
+
+class MissionCancelOut(BaseModel):
+    published: bool
+    robot_connected: bool
+    sent_at: float
+
+
+class PlannedOperationSummary(BaseModel):
+    id: str
+    operation_type: str | None = None
+    status: str | None = None
+    parcel_id: str | None = None
+    planned_start: str | None = None
+    has_route: bool = False
+
+
+class PlannedOperationsOut(BaseModel):
+    operations: list[PlannedOperationSummary]
 
 
 class EnrollmentOut(BaseModel):
@@ -61,9 +130,18 @@ class EstopAllOut(BaseModel):
 def _credential(svc: Services, tenant_id: str, issued: enrollment.IssuedCredential) -> EnrollOut:
     if not svc.settings.zenoh_robot_endpoint:
         raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "Robot endpoint not configured")
-    return EnrollOut(device_uuid=issued.device_uuid, state="applying", zenoh=ZenohCredential(
-        endpoint=svc.settings.zenoh_robot_endpoint, username=issued.device_uuid, password=issued.password,
-        key_prefix=f"nkz/{tenant_id}/{issued.device_uuid}"))
+    issuer_keys = svc.signer.public_keys_map if svc.signer is not None else None
+    return EnrollOut(
+        device_uuid=issued.device_uuid,
+        state="applying",
+        zenoh=ZenohCredential(
+            endpoint=svc.settings.zenoh_robot_endpoint,
+            username=issued.device_uuid,
+            password=issued.password,
+            key_prefix=f"nkz/{tenant_id}/{issued.device_uuid}",
+        ),
+        issuer_keys=issuer_keys,
+    )
 
 
 async def _enrolled(svc: Services, tenant_id: str, device_uuid: str):
@@ -160,3 +238,193 @@ async def estop_all(auth: AuthContext = Depends(_viewer), svc: Services = Depend
     if rows and not results:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Robot link is down; use the local E-Stop")
     return EstopAllOut(results=results, failed=failed)
+
+
+@router.get("/issuer-keys", response_model=IssuerKeysOut)
+async def get_issuer_keys(auth: AuthContext = Depends(_viewer), svc: Services = Depends(get_services)):
+    """Return the platform's Ed25519 mission-issuer public key(s) for robot onboarding."""
+    return IssuerKeysOut(keys=svc.signer.public_keys_map if svc.signer is not None else {})
+
+
+@router.get("/operations", response_model=PlannedOperationsOut)
+async def list_planned_operations(
+    limit: int = Query(default=50, ge=1, le=200),
+    auth: AuthContext = Depends(_viewer),
+    svc: Services = Depends(get_services),
+):
+    """List tenant AgriParcelOperation plans from Orion-LD (created by GIS Routing)."""
+    orion = svc.orion(auth.tenant_id)
+    try:
+        entities = await orion.query_entities(type="AgriParcelOperation", limit=limit)
+    except httpx.HTTPError:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, "Context broker unavailable") from None
+    finally:
+        await orion.close()
+    items: list[PlannedOperationSummary] = []
+    for e in entities:
+        op_id = str(e.get("id") or "")
+        if not op_id:
+            continue
+        swaths = _orion_attr(e, "swaths")
+        loc = _orion_attr(e, "location")
+        access_path = _orion_attr(e, "accessPath")
+        has_route = bool(
+            (isinstance(swaths, dict) and swaths.get("features"))
+            or (isinstance(loc, dict) and loc.get("type") in ("LineString", "MultiLineString"))
+            or (isinstance(access_path, dict) and access_path.get("coordinates"))
+        )
+        planned = _orion_attr(e, "plannedStartAt")
+        if isinstance(planned, dict):
+            planned = planned.get("@value")
+        items.append(
+            PlannedOperationSummary(
+                id=op_id,
+                operation_type=_orion_attr(e, "operationType"),
+                status=_orion_attr(e, "status"),
+                parcel_id=_orion_attr(e, "hasAgriParcel"),
+                planned_start=str(planned) if planned else None,
+                has_route=has_route,
+            )
+        )
+    return PlannedOperationsOut(operations=items)
+
+
+@router.post("/robots/{device_uuid}/missions", response_model=MissionDispatchOut, status_code=status.HTTP_202_ACCEPTED)
+async def dispatch_robot_mission(
+    device_uuid: UUID,
+    body: MissionDispatchIn,
+    auth: AuthContext = Depends(_operator),
+    svc: Services = Depends(get_services),
+):
+    """Translate an Orion-LD AgriParcelOperation into a signed Plan 2 bundle and send over Zenoh."""
+    await _enrolled(svc, auth.tenant_id, str(device_uuid))
+    if svc.signer is None:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Mission issuer key not configured on platform")
+    if body.labour is not None and body.labour not in LABOURS:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"Unsupported labour: {body.labour}")
+    if body.implement not in IMPLEMENTS:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"Unsupported implement: {body.implement}")
+    if body.on_authority_loss not in POLICIES:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"Unsupported policy: {body.on_authority_loss}")
+    is_admin = bool(set(auth.roles) & {"TenantAdmin", "PlatformAdmin"})
+    if (not body.requires_local_engage or body.on_authority_loss == "finish_pass_then_stop") and not is_admin:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "Remote start without local engage or finish_pass_then_stop requires TenantAdmin role",
+        )
+
+    orion = svc.orion(auth.tenant_id)
+    try:
+        try:
+            op_entity = await orion.get_entity(body.operation_id)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code == 404:
+                op_entity = None
+            else:
+                raise HTTPException(status.HTTP_502_BAD_GATEWAY, "Context broker unavailable") from None
+        except httpx.HTTPError:
+            raise HTTPException(status.HTTP_502_BAD_GATEWAY, "Context broker unavailable") from None
+        if not op_entity or str(op_entity.get("type", "")).rsplit("/", 1)[-1] != "AgriParcelOperation":
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Operation not found")
+
+        parcel_geom: dict[str, Any] | None = None
+        parcel_id = _orion_attr(op_entity, "hasAgriParcel")
+        if isinstance(parcel_id, str) and parcel_id.strip():
+            try:
+                parcel = await orion.get_entity(parcel_id.strip())
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code == 404:
+                    parcel = None
+                else:
+                    raise HTTPException(
+                        status.HTTP_502_BAD_GATEWAY, "Parcel boundary unavailable from context broker"
+                    ) from None
+            except httpx.HTTPError:
+                raise HTTPException(
+                    status.HTTP_502_BAD_GATEWAY, "Parcel boundary unavailable from context broker"
+                ) from None
+            if parcel is not None:
+                loc = _orion_attr(parcel, "location")
+                if loc is not None:
+                    parcel_geom = loc
+    finally:
+        await orion.close()
+
+    overrides_map = (
+        {k: {"reason": v.reason.strip()} for k, v in body.overrides.items()}
+        if body.overrides
+        else None
+    )
+    conditions_map = body.conditions.model_dump()
+
+    try:
+        bundle = translate_operation_to_bundle(
+            signer=svc.signer,
+            rover_id=str(device_uuid),
+            operation_entity=op_entity,
+            parcel_geometry=parcel_geom,
+            labour=body.labour,
+            implement=body.implement,
+            on_authority_loss=body.on_authority_loss,
+            max_speed=body.max_speed,
+            window_seconds=body.window_seconds,
+            requires_local_engage=body.requires_local_engage,
+            overrides=overrides_map,
+            conditions=conditions_map,
+        )
+    except MissionBuildError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from None
+
+    try:
+        pub = await svc.link.dispatch_mission(
+            auth.tenant_id, str(device_uuid), bundle.grant, bundle.mission, conditions=bundle.conditions
+        )
+    except LinkDown:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Robot link is down") from None
+
+    async with svc.db.tenant_tx(auth.tenant_id) as conn:
+        await EnrollmentRepo(conn).add_event(
+            str(device_uuid),
+            auth.tenant_id,
+            "MISSION_DISPATCHED",
+            auth.user_id,
+            {
+                "operation_id": body.operation_id,
+                "grant_id": bundle.grant["id"],
+                "mission_id": bundle.mission["id"],
+                "waypoints": bundle.waypoint_count,
+                "requires_local_engage": body.requires_local_engage,
+                "conditions_source": body.conditions.source,
+                "overrides": sorted((overrides_map or {}).keys()),
+            },
+        )
+
+    return MissionDispatchOut(
+        grant_id=bundle.grant["id"],
+        mission_id=bundle.mission["id"],
+        operation_id=body.operation_id,
+        waypoint_count=bundle.waypoint_count,
+        keepout_count=bundle.keepout_count,
+        published=pub.published,
+        robot_connected=pub.robot_connected,
+        sent_at=pub.sent_at,
+    )
+
+
+@router.post("/robots/{device_uuid}/missions/cancel", response_model=MissionCancelOut)
+async def cancel_robot_mission(
+    device_uuid: UUID,
+    auth: AuthContext = Depends(_viewer),
+    svc: Services = Depends(get_services),
+):
+    """Send a strict {"action": "CANCEL"} mission cancel command over Zenoh."""
+    await _enrolled(svc, auth.tenant_id, str(device_uuid))
+    try:
+        pub = await svc.link.cancel_mission(auth.tenant_id, str(device_uuid))
+    except LinkDown:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "Robot link is down; use the local E-Stop"
+        ) from None
+    async with svc.db.tenant_tx(auth.tenant_id) as conn:
+        await EnrollmentRepo(conn).add_event(str(device_uuid), auth.tenant_id, "MISSION_CANCELLED", auth.user_id, None)
+    return MissionCancelOut(published=pub.published, robot_connected=pub.robot_connected, sent_at=pub.sent_at)
