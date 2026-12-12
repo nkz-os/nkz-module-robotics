@@ -159,6 +159,19 @@ async def test_estop_publisher_is_reliable_and_urgent():
     await link.close()
 
 
+async def test_cancel_publisher_is_reliable_and_urgent():
+    import zenoh
+
+    sess = FakeSession()
+    link = await start_link(sess)
+    await link.cancel_mission(T, U1)
+    kw = sess.pubs[f"nkz/{T}/{U1}/mission/cancel"].kwargs
+    assert kw["congestion_control"] == zenoh.CongestionControl.BLOCK
+    assert kw["priority"] == zenoh.Priority.REAL_TIME
+    assert kw["express"] is True
+    await link.close()
+
+
 async def test_estop_checks_the_router_now_not_at_the_last_poll():
     sess = FakeSession()
     link = ZenohLink("tcp/router:7447", "robotics-api", "ps", LiveState(), session_factory=lambda: sess,

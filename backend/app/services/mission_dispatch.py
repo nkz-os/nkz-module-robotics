@@ -19,7 +19,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 GRANT_SCHEMA_VERSION = 1
-MISSION_SCHEMA_VERSION = 1
+MISSION_SCHEMA_VERSION = 2
 
 LABOURS = ("transit", "mow", "seed", "roll", "spray_row")
 IMPLEMENTS = ("none", "mower", "seeder", "roller", "mister")
@@ -511,17 +511,22 @@ def translate_operation_to_bundle(
     if vegetation == "TALL" and "tall_vegetation" not in ov:
         raise MissionBuildError("Vegetation is TALL; explicit tall_vegetation override with reason is required")
 
-    # Blocker 3: non-transit work MUST have a real parcel boundary polygon (never bbox fallback).
+    segments = _collect_route_segments(operation_entity)
+    if not segments:
+        raise MissionBuildError("Operation has no route geometry (swaths/accessPath/location)")
+
+    # Blocker 3 + second-pass (a): parcel polygon is required unless pure transit
+    # with implement == "none" AND zero non-TRANSIT (WORK/HEADLAND_TURN) segments.
+    has_non_transit_segments = any(phase != "TRANSIT" for _, phase, _, _ in segments)
     parcel_ring: list[tuple[float, float]] | None = None
     parcel_holes: list[list[tuple[float, float]]] = []
     if parcel_geometry is not None:
         parcel_ring, parcel_holes = _extract_parcel_rings_wgs84(parcel_geometry)
-    elif resolved_labour != "transit":
-        raise MissionBuildError("Parcel boundary polygon is required for non-transit operations")
-
-    segments = _collect_route_segments(operation_entity)
-    if not segments:
-        raise MissionBuildError("Operation has no route geometry (swaths/accessPath/location)")
+    elif resolved_labour != "transit" or implement != "none" or has_non_transit_segments:
+        raise MissionBuildError(
+            "Parcel boundary polygon is required for any mission with non-transit labour, "
+            "work waypoints, or an attached implement"
+        )
 
     all_wgs84 = [pt for seg, _, _, _ in segments for pt in seg]
     if parcel_ring is not None:

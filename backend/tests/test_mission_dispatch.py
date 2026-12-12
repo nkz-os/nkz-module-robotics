@@ -471,3 +471,75 @@ def test_blocker3_and_4_fleet_error_semantics():
     cancel_src = inspect.getsource(fleet.cancel_robot_mission)
     assert "use the local E-Stop" in cancel_src
 
+
+def test_second_pass_a_rejects_no_parcel_when_implement_or_work_waypoints_present():
+    signer = MissionSigner("nkz-platform-v1", TEST_SEED_HEX)
+    ok_conds = {"tempero": "OK", "weather": "CLEAR", "vegetation": "SHORT", "source": "operator_confirmed"}
+
+    # Bypass 1: labour=transit + implement=mower without parcel on a swath op
+    with pytest.raises(MissionBuildError, match="Parcel boundary"):
+        translate_operation_to_bundle(
+            signer=signer,
+            rover_id=ROVER_UUID,
+            operation_entity=_sample_operation(),
+            parcel_geometry=None,
+            labour="transit",
+            implement="mower",
+            conditions=ok_conds,
+            now_s=1_700_000_000.0,
+        )
+
+    # Bypass 2: labour=transit + implement=mower even on a pure transit op without parcel
+    transit_op = {
+        "id": "urn:ngsi-ld:AgriParcelOperation:acme:tr-2",
+        "type": "AgriParcelOperation",
+        "operationType": {"type": "Property", "value": "transit"},
+        "location": {
+            "type": "GeoProperty",
+            "value": {"type": "LineString", "coordinates": [[-2.0905, 42.6341], [-2.0901, 42.6344]]},
+        },
+    }
+    with pytest.raises(MissionBuildError, match="Parcel boundary"):
+        translate_operation_to_bundle(
+            signer=signer,
+            rover_id=ROVER_UUID,
+            operation_entity=transit_op,
+            parcel_geometry=None,
+            labour="transit",
+            implement="mower",
+            conditions=ok_conds,
+            now_s=1_700_000_000.0,
+        )
+
+    # Bypass 3: unknown operationType inferred as transit, implement=none, but op carries WORK swaths
+    unknown_op = {**_sample_operation(), "operationType": {"type": "Property", "value": "custom_field_task"}}
+    with pytest.raises(MissionBuildError, match="Parcel boundary"):
+        translate_operation_to_bundle(
+            signer=signer,
+            rover_id=ROVER_UUID,
+            operation_entity=unknown_op,
+            parcel_geometry=None,
+            labour=None,
+            implement="none",
+            conditions=ok_conds,
+            now_s=1_700_000_000.0,
+        )
+
+
+def test_second_pass_c_mission_schema_version_is_2():
+    from app.services.mission_dispatch import MISSION_SCHEMA_VERSION
+
+    signer = MissionSigner("nkz-platform-v1", TEST_SEED_HEX)
+    ok_conds = {"tempero": "OK", "weather": "CLEAR", "vegetation": "SHORT", "source": "operator_confirmed"}
+    bundle = translate_operation_to_bundle(
+        signer=signer,
+        rover_id=ROVER_UUID,
+        operation_entity=_sample_operation(),
+        parcel_geometry=_sample_parcel_geom(),
+        implement="mister",
+        conditions=ok_conds,
+        now_s=1_700_000_000.0,
+    )
+    assert MISSION_SCHEMA_VERSION == 2
+    assert bundle.mission["v"] == 2
+

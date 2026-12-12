@@ -256,7 +256,7 @@ class ZenohLink:
 
                 if urgent:
                     pub = self._publishers[key] = session.declare_publisher(
-                        key, congestion_control=zenoh.CongestionControl.DROP,
+                        key, congestion_control=zenoh.CongestionControl.BLOCK,
                         priority=zenoh.Priority.REAL_TIME, express=True)
                 else:
                     pub = self._publishers[key] = session.declare_publisher(
