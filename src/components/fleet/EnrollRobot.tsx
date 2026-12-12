@@ -60,6 +60,14 @@ export const EnrollRobot: React.FC<Props> = ({ uuid, name, mode, onClose }) => {
             <code className="text-nkz-sm font-mono break-all">{issued.zenoh.password}</code>
             <span className="text-nkz-sm text-nkz-text-secondary">{t('enroll.robotSettings')}</span>
             <pre className="text-nkz-xs font-mono break-all whitespace-pre-wrap">{robotConfig(issued.zenoh)}</pre>
+            {issued.issuer_keys && Object.keys(issued.issuer_keys).length > 0 && (
+              <>
+                <span className="text-nkz-sm text-nkz-text-secondary">{t('enroll.issuerKeys')}</span>
+                <pre className="text-nkz-xs font-mono break-all whitespace-pre-wrap">
+                  {JSON.stringify(issued.issuer_keys, null, 2)}
+                </pre>
+              </>
+            )}
             <Inline gap="inline" align="center">
               {state !== 'active' && state !== 'failed' && <Spinner size="sm" />}
               <Badge intent={state === 'active' ? 'positive' : state === 'failed' ? 'negative' : 'warning'}>

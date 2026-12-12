@@ -7,6 +7,7 @@ import { useRobotStream } from '../../hooks/useRobotStream';
 import { appendTrailPoint, isValidCoord, type LatLon } from '../../lib/cesiumLive';
 import { formatSpeedPair, heartbeatKey, linkKey, modeIntent, num } from '../../lib/format';
 import { EstopButton } from '../EstopButton';
+import { MissionDispatchPanel } from './MissionDispatchPanel';
 import { RobotMapCanvas } from './RobotMapCanvas';
 
 declare global {
@@ -147,6 +148,8 @@ export const Cockpit: React.FC<{ uuid: string; name: string; onBack: () => void 
               )}
             </Stack>
           </Card>
+
+          <MissionDispatchPanel uuid={uuid} linkUp={linkUp} />
 
           <Card padding="md">
             <span className="text-nkz-xs text-nkz-text-secondary">{t('cockpit.scope')}</span>

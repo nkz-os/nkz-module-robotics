@@ -50,6 +50,13 @@ class Settings(BaseSettings):
     zenoh_acl_secret: str = "zenoh-acl"
     zenoh_deployment: str = "zenoh-router"
 
+    # Optional Plan 2 Ed25519 mission issuer key (absent = dispatch returns 503, startup unaffected).
+    mission_issuer_key_id: str = "nkz-platform-v1"
+    mission_issuer_private_key_hex: str = Field(
+        default="",
+        validation_alias=AliasChoices("MISSION_ISSUER_PRIVATE_KEY_HEX", "MISSION_ISSUER_PRIVATE_KEY"),
+    )
+
     reconcile_interval_seconds: int = 60
     location_sync_seconds: int = 30
 

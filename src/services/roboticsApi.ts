@@ -3,7 +3,16 @@
  * page (window.__ENV__.VITE_API_URL); calls carry the session cookie, which is
  * host-only on the API host — never a relative /api call.
  */
-import type { EnrollOut, EstopAllOut, EstopOut, FleetOut } from '../types/robotics';
+import type {
+  EnrollOut,
+  EstopAllOut,
+  EstopOut,
+  FleetOut,
+  MissionCancelOut,
+  MissionDispatchIn,
+  MissionDispatchOut,
+  PlannedOperationsOut,
+} from '../types/robotics';
 
 declare global {
   interface Window {
@@ -54,6 +63,14 @@ export const roboticsApi = {
   unenroll: (uuid: string) => request<void>(`/fleet/robots/${id(uuid)}/enrollment`, { method: 'DELETE' }),
   estop: (uuid: string) => post<EstopOut>(`/fleet/robots/${id(uuid)}/estop`),
   estopAll: () => post<EstopAllOut>('/fleet/actions/estop-all'),
+  issuerKeys: () => request<{ keys: Record<string, string> }>('/fleet/issuer-keys'),
+  listOperations: (limit = 50) => request<PlannedOperationsOut>(`/fleet/operations?limit=${limit}`),
+  dispatchMission: (uuid: string, body: MissionDispatchIn) =>
+    request<MissionDispatchOut>(`/fleet/robots/${id(uuid)}/missions`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  cancelMission: (uuid: string) => post<MissionCancelOut>(`/fleet/robots/${id(uuid)}/missions/cancel`),
   /** Read-only paginated AgriParcel geometries for cockpit map context. */
   listParcels: async (): Promise<unknown[]> => {
     const all: unknown[] = [];

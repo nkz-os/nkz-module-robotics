@@ -1,1 +1,38 @@
-{}
+{
+  "enroll": {
+    "issuerKeys": "Chave pública Ed25519 de assinatura de missões (/etc/nekazari/issuer_keys.json):"
+  },
+  "cockpit": {
+    "scope": "A plataforma observa o robô, envia missões assinadas do GIS-Routing e pode acionar a paragem de emergência. A condução manual e o rearme são locais."
+  },
+  "dispatch": {
+    "title": "Enviar missão assinada",
+    "refresh": "Atualizar",
+    "noOperations": "Nenhuma operação GIS-Routing com rota encontrada. Planeie primeiro no GIS Routing.",
+    "operation": "Operação planeada (GIS Routing)",
+    "labour": "Operação",
+    "implement": "Alfaia",
+    "maxSpeed": "Velocidade máx. (m/s)",
+    "windowMin": "Janela grant (min)",
+    "policy": "Em perda de autoridade",
+    "send": "Assinar e enviar",
+    "cancel": "Cancelar missão",
+    "sentOnline": "Missão assinada {{id}} enviada ({{n}} pontos).",
+    "sentOffline": "Missão assinada {{id}} publicada (robô desligado).",
+    "summary": "{{wp}} pontos · {{ko}} exclusões",
+    "cancelSent": "Cancelamento de missão enviado ao robô.",
+    "cancelFailed": "Não foi possível cancelar a missão.",
+    "loadError": "Não foi possível carregar as operações planeadas.",
+    "unavailable": "Envio de missões indisponível.",
+    "failed": "Não foi possível enviar a missão.",
+    "conditionsTitle": "Condições de campo (confirmar antes de enviar)",
+    "tempero": "Estado do solo",
+    "weather": "Clima",
+    "vegetation": "Vegetação",
+    "selectRequired": "— Selecionar —",
+    "overrideReason": "Motivo de exceção obrigatório ({{gate}})",
+    "overridePlaceholder": "Explique porque é seguro operar nesta condição",
+    "requireLocalEngage": "Exigir confirmação física local no robô antes de mover",
+    "confirmConditionsHint": "Confirme as três condições de campo para ativar o envio."
+  }
+}

@@ -1,1 +1,38 @@
-{}
+{
+  "enroll": {
+    "issuerKeys": "Clé publique Ed25519 de signature des missions (/etc/nekazari/issuer_keys.json) :"
+  },
+  "cockpit": {
+    "scope": "La plateforme observe le robot, envoie des missions signées depuis GIS-Routing et peut déclencher l'arrêt d'urgence. La conduite manuelle et le réarmement restent locaux."
+  },
+  "dispatch": {
+    "title": "Envoyer une mission signée",
+    "refresh": "Actualiser",
+    "noOperations": "Aucune opération GIS-Routing avec trajet trouvée. Planifiez d'abord dans GIS Routing.",
+    "operation": "Opération planifiée (GIS Routing)",
+    "labour": "Travail",
+    "implement": "Outil",
+    "maxSpeed": "Vitesse max (m/s)",
+    "windowMin": "Fenêtre grant (min)",
+    "policy": "En cas de perte d'autorité",
+    "send": "Signer et envoyer",
+    "cancel": "Annuler la mission",
+    "sentOnline": "Mission signée {{id}} envoyée ({{n}} points).",
+    "sentOffline": "Mission signée {{id}} publiée (robot hors ligne).",
+    "summary": "{{wp}} points · {{ko}} exclusions",
+    "cancelSent": "Annulation de mission envoyée au robot.",
+    "cancelFailed": "Impossible d'annuler la mission.",
+    "loadError": "Impossible de charger les opérations planifiées.",
+    "unavailable": "Envoi de missions indisponible.",
+    "failed": "Impossible d'envoyer la mission.",
+    "conditionsTitle": "Conditions terrain (confirmer avant envoi)",
+    "tempero": "Portance sol",
+    "weather": "Météo",
+    "vegetation": "Végétation",
+    "selectRequired": "— Choisir —",
+    "overrideReason": "Motif de dérogation requis ({{gate}})",
+    "overridePlaceholder": "Expliquez pourquoi l'envoi est sûr dans cette condition",
+    "requireLocalEngage": "Exiger une validation physique locale sur le rover avant déplacement",
+    "confirmConditionsHint": "Confirmez les trois conditions terrain pour activer l'envoi."
+  }
+}

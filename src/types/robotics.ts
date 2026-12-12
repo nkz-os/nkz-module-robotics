@@ -82,6 +82,65 @@ export interface EnrollOut {
   device_uuid: string;
   state: EnrollmentState;
   zenoh: ZenohCredential;
+  issuer_keys?: Record<string, string> | null;
+}
+
+export interface PlannedOperationSummary {
+  id: string;
+  operation_type?: string | null;
+  status?: string | null;
+  parcel_id?: string | null;
+  planned_start?: string | null;
+  has_route: boolean;
+}
+
+export interface PlannedOperationsOut {
+  operations: PlannedOperationSummary[];
+}
+
+export type MissionLabour = 'transit' | 'mow' | 'seed' | 'roll' | 'spray_row';
+export type MissionImplement = 'none' | 'mower' | 'seeder' | 'roller' | 'mister';
+export type AuthorityLossPolicy = 'stop_and_hold' | 'disengage_stop_hold' | 'finish_pass_then_stop';
+
+export type TemperoCondition = 'OK' | 'NOT_OK';
+export type WeatherCondition = 'CLEAR' | 'CLOUDY' | 'WINDY' | 'RAIN' | 'FOG' | 'SNOW';
+export type VegetationCondition = 'SHORT' | 'MEDIUM' | 'TALL';
+export type ConditionSource = 'operator_confirmed' | 'telemetry';
+
+export interface MissionConditionsIn {
+  tempero: TemperoCondition;
+  weather: WeatherCondition;
+  vegetation: VegetationCondition;
+  source: ConditionSource;
+}
+
+export interface MissionDispatchIn {
+  operation_id: string;
+  labour?: MissionLabour;
+  implement: MissionImplement;
+  on_authority_loss: AuthorityLossPolicy;
+  max_speed: number;
+  window_seconds: number;
+  requires_local_engage: boolean;
+  overrides?: Record<string, { reason: string }>;
+  conditions: MissionConditionsIn;
+}
+
+export interface MissionDispatchOut {
+  grant_id: string;
+  mission_id: string;
+  operation_id: string;
+  waypoint_count: number;
+  keepout_count: number;
+  published: boolean;
+  robot_connected: boolean;
+  sent_at: number;
+}
+
+export interface MissionCancelOut {
+  published: boolean;
+  robot_connected: boolean;
+  sent_at: number;
 }
 
 export interface EstopOut {

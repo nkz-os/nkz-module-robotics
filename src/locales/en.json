@@ -40,7 +40,8 @@
       "409": "Already enrolled, or the device is not an active robot.",
       "502": "Device Management did not answer; try again.",
       "generic": "Enrollment failed."
-    }
+    },
+    "issuerKeys": "Ed25519 mission issuer public key (for /etc/nekazari/issuer_keys.json):"
   },
   "estop": {
     "button": "E-Stop",
@@ -90,7 +91,7 @@
     "follow": "Follow",
     "center": "Center",
     "clearTrail": "Clear trail",
-    "scope": "The platform observes the robot and can trigger its E-Stop. Driving and missions are controlled on site; the E-Stop is released locally."
+    "scope": "The platform observes the robot, dispatches signed GIS-Routing missions, and can trigger its E-Stop. Manual driving and E-Stop release stay local on site."
   },
   "context": {
     "title": "Robot",
@@ -103,5 +104,35 @@
   },
   "attribution": {
     "platform": "Nekazari Core: FIWARE-Ready AgTech platform (AGPL). Robot state via Zenoh and NGSI-LD."
+  },
+  "dispatch": {
+    "title": "Dispatch signed mission",
+    "refresh": "Refresh",
+    "noOperations": "No GIS-Routing operations with routes found. Plan a route in GIS Routing first.",
+    "operation": "Planned operation (GIS Routing)",
+    "labour": "Labour",
+    "implement": "Implement",
+    "maxSpeed": "Max speed (m/s)",
+    "windowMin": "Grant window (min)",
+    "policy": "On authority loss",
+    "send": "Sign & dispatch",
+    "cancel": "Cancel mission",
+    "sentOnline": "Signed mission {{id}} sent ({{n}} waypoints).",
+    "sentOffline": "Signed mission {{id}} published (robot offline on router).",
+    "summary": "{{wp}} waypoints · {{ko}} keepouts",
+    "cancelSent": "Mission cancel sent to robot.",
+    "cancelFailed": "Could not send mission cancel.",
+    "loadError": "Could not load planned operations.",
+    "unavailable": "Mission dispatch is unavailable (check issuer key or robot link).",
+    "failed": "Could not dispatch mission.",
+    "conditionsTitle": "Field conditions (confirm before dispatch)",
+    "tempero": "Soil tempero",
+    "weather": "Weather",
+    "vegetation": "Vegetation",
+    "selectRequired": "— Select —",
+    "overrideReason": "Override reason required ({{gate}})",
+    "overridePlaceholder": "Explain why dispatch is safe under this condition",
+    "requireLocalEngage": "Require local physical engage on the rover before moving",
+    "confirmConditionsHint": "Confirm all three field conditions (and any override reason) to enable dispatch."
   }
 }

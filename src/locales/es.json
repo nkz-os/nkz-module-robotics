@@ -40,7 +40,8 @@
       "409": "Ya está inscrito, o el dispositivo no es un robot activo.",
       "502": "Gestión de dispositivos no respondió; vuelve a intentarlo.",
       "generic": "No se pudo inscribir."
-    }
+    },
+    "issuerKeys": "Clave pública Ed25519 de firma de misiones (para /etc/nekazari/issuer_keys.json):"
   },
   "estop": {
     "button": "Parada de emergencia",
@@ -90,7 +91,7 @@
     "follow": "Seguir",
     "center": "Centrar",
     "clearTrail": "Limpiar estela",
-    "scope": "La plataforma observa el robot y puede activar su parada de emergencia. La conducción y las misiones se controlan en campo; la parada se rearma en local."
+    "scope": "La plataforma observa el robot, envía misiones firmadas desde GIS-Routing y puede activar su parada de emergencia. La conducción manual y el rearme de parada siguen siendo locales."
   },
   "context": {
     "title": "Robot",
@@ -103,5 +104,35 @@
   },
   "attribution": {
     "platform": "Nekazari Core: plataforma FIWARE-Ready (AGPL). Estado del robot vía Zenoh y NGSI-LD."
+  },
+  "dispatch": {
+    "title": "Enviar misión firmada",
+    "refresh": "Actualizar",
+    "noOperations": "No hay operaciones de GIS-Routing con ruta. Planifica una ruta primero en GIS Routing.",
+    "operation": "Operación planificada (GIS Routing)",
+    "labour": "Labor",
+    "implement": "Apero",
+    "maxSpeed": "Velocidad máx. (m/s)",
+    "windowMin": "Ventana grant (min)",
+    "policy": "Ante pérdida de autoridad",
+    "send": "Firmar y enviar",
+    "cancel": "Cancelar misión",
+    "sentOnline": "Misión firmada {{id}} enviada ({{n}} puntos).",
+    "sentOffline": "Misión firmada {{id}} publicada (robot desconectado del router).",
+    "summary": "{{wp}} puntos · {{ko}} exclusiones",
+    "cancelSent": "Cancelación de misión enviada al robot.",
+    "cancelFailed": "No se pudo cancelar la misión.",
+    "loadError": "No se pudieron cargar las operaciones planificadas.",
+    "unavailable": "Envío de misiones no disponible (revisa la clave de firma o el enlace).",
+    "failed": "No se pudo enviar la misión.",
+    "conditionsTitle": "Condiciones de campo (confirmar antes de enviar)",
+    "tempero": "Tempero",
+    "weather": "Tiempo",
+    "vegetation": "Vegetación",
+    "selectRequired": "— Seleccionar —",
+    "overrideReason": "Motivo de anulación obligatorio ({{gate}})",
+    "overridePlaceholder": "Explica por qué es seguro operar bajo esta condición",
+    "requireLocalEngage": "Exigir confirmación física local en el rover antes de moverse",
+    "confirmConditionsHint": "Confirma las tres condiciones de campo (y motivo si aplica) para habilitar el envío."
   }
 }

@@ -1,43 +1,51 @@
-# Robotics & Telemetry Module (`nkz-module-robotics`)
+# Robotics & Fleet Module (`nkz-module-robotics`)
 
-**Vendor**: [Robotika](https://YOUR_DOMAIN)
-**Standard**: NKZ (Nekazari)
-**License**: AGPL-3.0
+**Standard**: NKZ (Nekazari) · FIWARE NGSI-LD Smart Data Models  
+**License**: AGPL-3.0-only
 
-Professional robotics fleet management and real-time teleoperation module.
+Multi-tenant robotics fleet supervision, assert-only E-Stop, and Ed25519-signed mission dispatch for Nekazari Platform.
 
-## Features
-
-- **Fleet Dashboard** — Cesium map with live robot markers, status cards, geofence editor, GPS route history
-- **Teleoperation Cockpit** — Multi-camera video streaming, real-time telemetry HUD, 4WS drive mode selection, touch joystick + gamepad support, two-step E-STOP
-- **Zenoh Router** — TLS-secured pub/sub with per-tenant, per-robot ACLs
-- **Orion-LD Integration** — AgriRobot entities as source of truth, NGSI-LD native
-- **Mobile-ready** — Responsive 350px+, HMI mode for tractor cabin tablets, Native Shell bridge for hardware E-STOP and GPS
+---
 
 ## Architecture
 
-Dual-speed data plane:
+- **Device identity & VPN (`nkz-module-vpn`):** each rover is claimed as an NGSI-LD `ManufacturingMachine` (`category="robot"`) and joins the Headscale tailnet with `--hostname=<device_uuid>`.
+- **Control & Telemetry plane (Zenoh over VPN):** isolated per-robot ACLs under `nkz/{tenant}/{device_uuid}/*`:
+  - **Uplink (robot → platform):** `telemetry`, `heartbeat`, `mode` (`MANUAL`/`AUTO`/`MISSION`/`RECOVERY`/`ESTOP`), `mission/status` (implement FSM, VRA rate, *as-applied* metrics).
+  - **Downlink (platform → robot):**
+    - `safety/estop` — strict assert-only `{"data": true}` (re-arming is always local on the robot).
+    - `mission/grant`, `mission/submit`, `mission/cancel`, `conditions` — Ed25519-signed Plan 2 mission bundles translated from GIS-Routing `AgriParcelOperation` entities.
+- **Route planning (`nkz-module-gis-routing`):** rovers (`category="robot"`) are planned with the same parcel/swath/exclusion/VRA workflow as conventional tractors, persisting `AgriParcelOperation` in Orion-LD. `nkz-module-robotics` signs and dispatches those operations and reconciles live twin state (`ManufacturingMachine`) and `AgriParcelOperation` closure in Orion-LD.
 
-- **Management Plane**: MQTT → IoT Agent → Orion-LD → TimescaleDB (GPS, battery, OpMode)
-- **Control Plane**: Robot ↔ Zenoh TLS ↔ Backend (FastAPI) ↔ SSE+WS ↔ Frontend
+---
+
+## Rover Onboarding (4 Steps)
+
+1. **Register (`PlatformAdmin`):** Device Management → Register device (`device_type: "rover"`, lowercase RFC 4122 UUID) → obtain `claim_code`.
+2. **Claim (`TenantAdmin`):** Device Management → Add device with `UUID + claim_code` → copy one-time Headscale `login_server` + `preauth_key`.
+3. **Enroll (`TenantAdmin`):** Robotics → Enroll robot → copy one-time Zenoh `endpoint` + `password` and the platform's Ed25519 `issuer_keys` (also available at `GET /api/robotics/fleet/issuer-keys`). Wait until enrollment state is **Active**.
+4. **Provision on the robot (Raspberry Pi 5):** write `/etc/nekazari/nkz-device.json` and run `provision_nekazari.sh --verify-zenoh` (see `basabot/deploy/pi/README.md` in `basabot-tartalo`).
+
+---
 
 ## Development
 
+### Frontend
 ```bash
 pnpm install
-pnpm dev          # Start dev server on :5004
-pnpm build        # Build IIFE bundle → dist/nekazari-module.js
-pnpm typecheck    # TypeScript check
+pnpm run typecheck
+pnpm test
+pnpm run check:host-classes
+pnpm run build
 ```
 
-## Deployment
-
-Frontend: upload `dist/nekazari-module.js` to MinIO bucket `nekazari-frontend` at key `modules/robotics/nkz-module.js`.
-
-Backend: build and push Docker image, apply K8s manifests.
-
+### Backend
 ```bash
-docker build -t ghcr.io/nkz-os/nkz-module-robotics/robotics-backend:latest backend/
-docker push ghcr.io/nkz-os/nkz-module-robotics/robotics-backend:latest
-# then apply the manifests in k8s/ (kustomize)
+cd backend
+ruff check app/ tests/
+pytest
 ```
+
+Optional environment variables for Ed25519 mission signing:
+- `MISSION_ISSUER_KEY_ID` (default: `nkz-platform-v1`)
+- `MISSION_ISSUER_PRIVATE_KEY_HEX` (64-char hex Ed25519 seed, mounted from K8s Secret `robotics-module-secrets` key `mission-issuer-private-key`; when unset, mission dispatch returns HTTP `503` without affecting telemetry or E-Stop).
