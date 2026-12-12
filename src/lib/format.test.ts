@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { estopView, formatSpeedPair, heartbeatKey, linkKey, modeIntent, num, robotConfig } from './format';
+import panelSource from '../components/cockpit/MissionDispatchPanel.tsx?raw';
+import { cancelView, estopView, formatSpeedPair, heartbeatKey, linkKey, modeIntent, num, robotConfig } from './format';
 
 describe('heartbeatKey', () => {
   it('distinguishes never seen, online and stale', () => {
@@ -71,5 +72,20 @@ describe('modeIntent', () => {
     expect(modeIntent('AUTO')).toBe('info');
     expect(modeIntent('MISSION')).toBe('info');
     expect(modeIntent(null)).toBe('default');
+  });
+});
+
+describe('blocker 4: cancelView & MissionDispatchPanel cancel semantics', () => {
+  it('distinguishes delivered from notReceived when robot_connected is false', () => {
+    expect(cancelView(null)).toBe('idle');
+    expect(cancelView({ published: true, robot_connected: false, sent_at: 100 })).toBe('notReceived');
+    expect(cancelView({ published: false, robot_connected: true, sent_at: 100 })).toBe('notReceived');
+    expect(cancelView({ published: true, robot_connected: true, sent_at: 100 })).toBe('delivered');
+  });
+
+  it('never disables Cancel on linkUp === false and inspects robot_connected on cancel response', () => {
+    expect(panelSource).not.toMatch(/disabled=\{cancelling \|\| linkUp === false\}/);
+    expect(panelSource).toMatch(/cancelView\(res\)/);
+    expect(panelSource).toMatch(/cancelNotReceived/);
   });
 });

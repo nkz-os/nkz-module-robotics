@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Badge, Button, Card, Inline, Stack } from '@nekazari/ui-kit';
 import { RefreshCw, Send, XCircle } from 'lucide-react';
+import { cancelView } from '../../lib/format';
 import { ApiError, roboticsApi } from '../../services/roboticsApi';
 import type {
   AuthorityLossPolicy,
@@ -26,15 +27,17 @@ const TEMPERO_VALUES: TemperoCondition[] = ['OK', 'NOT_OK'];
 const WEATHER_VALUES: WeatherCondition[] = ['CLEAR', 'CLOUDY', 'WINDY', 'RAIN', 'FOG', 'SNOW'];
 const BAD_WEATHER: ReadonlySet<WeatherCondition> = new Set(['RAIN', 'FOG', 'SNOW']);
 const VEGETATION_VALUES: VegetationCondition[] = ['SHORT', 'MEDIUM', 'TALL'];
+const DONE_STATUSES = new Set(['finished', 'cancelled', 'completed', 'aborted']);
 
 /**
- * Signed Plan 2 mission dispatcher backed by GIS-Routing AgriParcelOperations in Orion-LD.
+ * Signed mission dispatcher backed by GIS-Routing AgriParcelOperations in Orion-LD.
  *
  * Safety invariants:
  *   - Hidden completely unless the platform exposes a configured Ed25519 issuer key.
- *   - Field conditions (tempero, weather, vegetation) start UNSELECTED — never pre-filled as safe.
+ *   - Operation, labour, implement, and field conditions start UNSELECTED.
  *   - Blocking conditions require an explicit operator override reason before dispatch unlocks.
- *   - `requires_local_engage` defaults to `true` (on-site physical engage required before movement).
+ *   - `requires_local_engage` defaults to `true`.
+ *   - Cancel is NEVER disabled by `linkUp === false` and explicitly flags `robot_connected === false`.
  */
 export const MissionDispatchPanel: React.FC<Props> = ({ uuid, linkUp }) => {
   const { t } = useTranslation('robotics');
@@ -42,14 +45,13 @@ export const MissionDispatchPanel: React.FC<Props> = ({ uuid, linkUp }) => {
   const [ops, setOps] = useState<PlannedOperationSummary[]>([]);
   const [loadingOps, setLoadingOps] = useState(false);
   const [operationId, setOperationId] = useState('');
-  const [labour, setLabour] = useState<MissionLabour>('mow');
-  const [implement, setImplement] = useState<MissionImplement>('mower');
+  const [labour, setLabour] = useState<MissionLabour | ''>('');
+  const [implement, setImplement] = useState<MissionImplement | ''>('');
   const [policy, setPolicy] = useState<AuthorityLossPolicy>('stop_and_hold');
   const [maxSpeed, setMaxSpeed] = useState('0.8');
   const [windowMin, setWindowMin] = useState('60');
   const [requiresLocalEngage, setRequiresLocalEngage] = useState(true);
 
-  // Operator-confirmed field conditions: MUST start empty (no invented safe defaults).
   const [tempero, setTempero] = useState<TemperoCondition | ''>('');
   const [weather, setWeather] = useState<WeatherCondition | ''>('');
   const [vegetation, setVegetation] = useState<VegetationCondition | ''>('');
@@ -84,10 +86,12 @@ export const MissionDispatchPanel: React.FC<Props> = ({ uuid, linkUp }) => {
     setError(null);
     try {
       const res = await roboticsApi.listOperations(50);
-      const routable = res.operations.filter((o) => o.has_route);
+      const routable = res.operations.filter(
+        (o) => o.has_route && !DONE_STATUSES.has((o.status ?? '').toLowerCase()),
+      );
       setOps(routable);
-      if (routable.length > 0 && !routable.some((o) => o.id === operationId)) {
-        setOperationId(routable[0].id);
+      if (operationId && !routable.some((o) => o.id === operationId)) {
+        setOperationId('');
       }
     } catch {
       setError(t('dispatch.loadError'));
@@ -103,7 +107,6 @@ export const MissionDispatchPanel: React.FC<Props> = ({ uuid, linkUp }) => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [uuid, issuerReady]);
 
-  // Hide panel completely when the platform has no signing key configured.
   if (!issuerReady) {
     return null;
   }
@@ -112,7 +115,10 @@ export const MissionDispatchPanel: React.FC<Props> = ({ uuid, linkUp }) => {
   const needsWeatherOverride = weather !== '' && BAD_WEATHER.has(weather);
   const needsVegOverride = vegetation === 'TALL';
 
-  const conditionsComplete =
+  const formReady =
+    operationId !== '' &&
+    labour !== '' &&
+    implement !== '' &&
     tempero !== '' &&
     weather !== '' &&
     vegetation !== '' &&
@@ -121,13 +127,13 @@ export const MissionDispatchPanel: React.FC<Props> = ({ uuid, linkUp }) => {
     (!needsVegOverride || vegReason.trim().length > 0);
 
   const handleDispatch = async () => {
-    if (!operationId || !conditionsComplete) return;
+    if (!formReady) return;
     setBusy(true);
     setError(null);
     setFeedback(null);
     try {
       const speedNum = Math.min(2.0, Math.max(0.1, Number(maxSpeed) || 0.8));
-      const winSec = Math.min(30 * 24 * 3600, Math.max(60, (Number(windowMin) || 60) * 60));
+      const winSec = Math.min(8 * 3600, Math.max(60, (Number(windowMin) || 60) * 60));
       const overrides: Record<string, { reason: string }> = {};
       if (needsTemperoOverride) overrides.tempero = { reason: temperoReason.trim() };
       if (needsWeatherOverride) overrides.weather = { reason: weatherReason.trim() };
@@ -173,8 +179,12 @@ export const MissionDispatchPanel: React.FC<Props> = ({ uuid, linkUp }) => {
     setError(null);
     setFeedback(null);
     try {
-      await roboticsApi.cancelMission(uuid);
-      setFeedback(t('dispatch.cancelSent'));
+      const res = await roboticsApi.cancelMission(uuid);
+      if (cancelView(res) === 'delivered') {
+        setFeedback(t('dispatch.cancelSent'));
+      } else {
+        setError(t('dispatch.cancelNotReceived'));
+      }
     } catch {
       setError(t('dispatch.cancelFailed'));
     } finally {
@@ -199,7 +209,21 @@ export const MissionDispatchPanel: React.FC<Props> = ({ uuid, linkUp }) => {
         </Inline>
 
         {ops.length === 0 ? (
-          <span className="text-nkz-xs text-nkz-text-secondary">{t('dispatch.noOperations')}</span>
+          <Stack gap="tight">
+            <span className="text-nkz-xs text-nkz-text-secondary">{t('dispatch.noOperations')}</span>
+            <Inline gap="inline" align="center" wrap>
+              <Button
+                variant="secondary"
+                size="sm"
+                loading={cancelling}
+                disabled={cancelling}
+                onClick={() => void handleCancel()}
+                leadingIcon={<XCircle size={14} />}
+              >
+                {t('dispatch.cancel')}
+              </Button>
+            </Inline>
+          </Stack>
         ) : (
           <Stack gap="tight">
             <label className="text-nkz-xs text-nkz-text-secondary">
@@ -209,6 +233,7 @@ export const MissionDispatchPanel: React.FC<Props> = ({ uuid, linkUp }) => {
                 value={operationId}
                 onChange={(e) => setOperationId(e.target.value)}
               >
+                <option value="">{t('dispatch.selectRequired')}</option>
                 {ops.map((o) => (
                   <option key={o.id} value={o.id}>
                     {o.operation_type ? `${o.operation_type} · ` : ''}
@@ -224,8 +249,9 @@ export const MissionDispatchPanel: React.FC<Props> = ({ uuid, linkUp }) => {
                 <select
                   className="w-full rounded-lg border border-nkz-border bg-nkz-surface px-2 py-1 text-nkz-xs text-nkz-text-primary"
                   value={labour}
-                  onChange={(e) => setLabour(e.target.value as MissionLabour)}
+                  onChange={(e) => setLabour(e.target.value as MissionLabour | '')}
                 >
+                  <option value="">{t('dispatch.selectRequired')}</option>
                   {LABOURS.map((item) => (
                     <option key={item} value={item}>
                       {item}
@@ -238,8 +264,9 @@ export const MissionDispatchPanel: React.FC<Props> = ({ uuid, linkUp }) => {
                 <select
                   className="w-full rounded-lg border border-nkz-border bg-nkz-surface px-2 py-1 text-nkz-xs text-nkz-text-primary"
                   value={implement}
-                  onChange={(e) => setImplement(e.target.value as MissionImplement)}
+                  onChange={(e) => setImplement(e.target.value as MissionImplement | '')}
                 >
+                  <option value="">{t('dispatch.selectRequired')}</option>
                   {IMPLEMENTS.map((item) => (
                     <option key={item} value={item}>
                       {item}
@@ -269,7 +296,7 @@ export const MissionDispatchPanel: React.FC<Props> = ({ uuid, linkUp }) => {
                   type="number"
                   step="15"
                   min="5"
-                  max="1440"
+                  max="480"
                   value={windowMin}
                   onChange={(e) => setWindowMin(e.target.value)}
                 />
@@ -389,7 +416,7 @@ export const MissionDispatchPanel: React.FC<Props> = ({ uuid, linkUp }) => {
               <span>{t('dispatch.requireLocalEngage')}</span>
             </label>
 
-            {!conditionsComplete && (
+            {!formReady && (
               <span className="text-nkz-xs text-nkz-text-secondary">{t('dispatch.confirmConditionsHint')}</span>
             )}
 
@@ -398,7 +425,7 @@ export const MissionDispatchPanel: React.FC<Props> = ({ uuid, linkUp }) => {
                 variant="primary"
                 size="sm"
                 loading={busy}
-                disabled={busy || !operationId || !conditionsComplete || linkUp === false}
+                disabled={busy || !formReady || linkUp === false}
                 onClick={() => void handleDispatch()}
                 leadingIcon={<Send size={14} />}
               >
@@ -408,7 +435,7 @@ export const MissionDispatchPanel: React.FC<Props> = ({ uuid, linkUp }) => {
                 variant="secondary"
                 size="sm"
                 loading={cancelling}
-                disabled={cancelling || linkUp === false}
+                disabled={cancelling}
                 onClick={() => void handleCancel()}
                 leadingIcon={<XCircle size={14} />}
               >

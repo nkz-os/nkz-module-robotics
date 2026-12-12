@@ -1,4 +1,11 @@
-import type { EstopOut, LiveState, RobotMode, RobotTelemetry, ZenohCredential } from '../types/robotics';
+import type {
+  EstopOut,
+  LiveState,
+  MissionCancelOut,
+  RobotMode,
+  RobotTelemetry,
+  ZenohCredential,
+} from '../types/robotics';
 
 export type HeartbeatView = { key: 'live.never' } | { key: 'live.online' } | { key: 'live.staleFor'; n: number };
 
@@ -9,6 +16,13 @@ export function heartbeatKey(live: Pick<LiveState, 'online' | 'heartbeat_age_s'>
 }
 
 export type EstopView = 'idle' | 'sentNoRobot' | 'sentUnconfirmed' | 'confirmed';
+export type CancelView = 'idle' | 'delivered' | 'notReceived';
+
+/** Cancel uses Zenoh without retention: only delivered if the robot was matched on the router. */
+export function cancelView(result: MissionCancelOut | null): CancelView {
+  if (!result) return 'idle';
+  return result.published && result.robot_connected ? 'delivered' : 'notReceived';
+}
 
 /**
  * An E-Stop counts as done only when the robot, online, reports ESTOP after this

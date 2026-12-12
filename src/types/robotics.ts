@@ -105,7 +105,7 @@ export type AuthorityLossPolicy = 'stop_and_hold' | 'disengage_stop_hold' | 'fin
 export type TemperoCondition = 'OK' | 'NOT_OK';
 export type WeatherCondition = 'CLEAR' | 'CLOUDY' | 'WINDY' | 'RAIN' | 'FOG' | 'SNOW';
 export type VegetationCondition = 'SHORT' | 'MEDIUM' | 'TALL';
-export type ConditionSource = 'operator_confirmed' | 'telemetry';
+export type ConditionSource = 'operator_confirmed';
 
 export interface MissionConditionsIn {
   tempero: TemperoCondition;

@@ -121,7 +121,7 @@
     "sentOffline": "Signed mission {{id}} published (robot offline on router).",
     "summary": "{{wp}} waypoints · {{ko}} keepouts",
     "cancelSent": "Mission cancel sent to robot.",
-    "cancelFailed": "Could not send mission cancel.",
+    "cancelFailed": "Could not send mission cancel — use the local E-Stop.",
     "loadError": "Could not load planned operations.",
     "unavailable": "Mission dispatch is unavailable (check issuer key or robot link).",
     "failed": "Could not dispatch mission.",
@@ -133,6 +133,7 @@
     "overrideReason": "Override reason required ({{gate}})",
     "overridePlaceholder": "Explain why dispatch is safe under this condition",
     "requireLocalEngage": "Require local physical engage on the rover before moving",
-    "confirmConditionsHint": "Confirm all three field conditions (and any override reason) to enable dispatch."
+    "confirmConditionsHint": "Select operation, labour, implement, and all three field conditions to enable dispatch.",
+    "cancelNotReceived": "Cancel was NOT received by the robot (offline) — use the local E-Stop."
   }
 }

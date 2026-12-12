@@ -238,7 +238,7 @@ class ZenohLink:
         return EstopResult(published=True, robot_connected=robot_connected, sent_at=sent_at)
 
     async def _publish_downlink(self, tenant_id: str, device_uuid: str, channel: str,
-                                payload: str | bytes) -> tuple[bool, float]:
+                                payload: str | bytes, *, urgent: bool = False) -> tuple[bool, float]:
         if not _TENANT.match(tenant_id) or not _UUID.match(device_uuid):
             raise ValueError("invalid robot id")
         if not self.connected or self._session is None:
@@ -254,8 +254,13 @@ class ZenohLink:
             if fresh:
                 import zenoh
 
-                pub = self._publishers[key] = session.declare_publisher(
-                    key, congestion_control=zenoh.CongestionControl.BLOCK)
+                if urgent:
+                    pub = self._publishers[key] = session.declare_publisher(
+                        key, congestion_control=zenoh.CongestionControl.DROP,
+                        priority=zenoh.Priority.REAL_TIME, express=True)
+                else:
+                    pub = self._publishers[key] = session.declare_publisher(
+                        key, congestion_control=zenoh.CongestionControl.BLOCK)
             sent_at = time.time()
             pub.put(payload)
             if fresh:
@@ -296,7 +301,7 @@ class ZenohLink:
     async def cancel_mission(self, tenant_id: str, device_uuid: str) -> MissionPublishResult:
         """Publish strict {"action": "CANCEL"} on mission/cancel."""
         robot_connected, sent_at = await self._publish_downlink(
-            tenant_id, device_uuid, "mission/cancel", CANCEL_PAYLOAD)
+            tenant_id, device_uuid, "mission/cancel", CANCEL_PAYLOAD, urgent=True)
         logger.warning("Mission cancel sent", extra={
             "tenant_id": tenant_id, "device_uuid": device_uuid, "robot_connected": robot_connected,
         })

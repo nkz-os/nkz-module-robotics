@@ -21,7 +21,7 @@
     "sentOffline": "{{id}} misio sinatua argitaratuta (robota deskonektatuta).",
     "summary": "{{wp}} puntu · {{ko}} debeku-eremu",
     "cancelSent": "Misioa bertan behera uzteko agindua bidalita.",
-    "cancelFailed": "Ezin izan da misioa bertan behera utzi.",
+    "cancelFailed": "Ezin izan da misioa bertan behera utzi — erabili tokiko larrialdi-geldialdia.",
     "loadError": "Ezin izan dira planifikatutako eragiketak kargatu.",
     "unavailable": "Misioak bidaltzea ez dago erabilgarri.",
     "failed": "Ezin izan da misioa bidali.",
@@ -33,6 +33,7 @@
     "overrideReason": "Salbuespen-arrazoia beharrezkoa ({{gate}})",
     "overridePlaceholder": "Azaldu zergatik den segurua baldintza honekin lan egitea",
     "requireLocalEngage": "Eskatu tokiko berrespen fisikoa robotean mugitu aurretik",
-    "confirmConditionsHint": "Berretsi hiru zelaiko baldintzak bidalketa gaitzeko."
+    "confirmConditionsHint": "Hautatu eragiketa, lana, lanabesa eta hiru zelaiko baldintzak bidalketa gaitzeko.",
+    "cancelNotReceived": "Robotak EZ du bertan behera uztea jaso (deskonektatuta) — erabili tokiko larrialdi-geldialdia."
   }
 }

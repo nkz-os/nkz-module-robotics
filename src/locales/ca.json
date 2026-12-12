@@ -21,7 +21,7 @@
     "sentOffline": "Missió signada {{id}} publicada (robot desconnectat).",
     "summary": "{{wp}} punts · {{ko}} exclusions",
     "cancelSent": "Cancel·lació de missió enviada al robot.",
-    "cancelFailed": "No s'ha pogut cancel·lar la missió.",
+    "cancelFailed": "No s'ha pogut cancel·lar la missió — usa la parada d'emergència local.",
     "loadError": "No s'han pogut carregar les operacions planificades.",
     "unavailable": "Enviament de missions no disponible.",
     "failed": "No s'ha pogut enviar la missió.",
@@ -33,6 +33,7 @@
     "overrideReason": "Motiu d'anul·lació obligatori ({{gate}})",
     "overridePlaceholder": "Explica per què és segur operar en aquesta condició",
     "requireLocalEngage": "Exigir confirmació física local al rover abans de moure's",
-    "confirmConditionsHint": "Confirma les tres condicions de camp per habilitar l'enviament."
+    "confirmConditionsHint": "Selecciona operació, tasca, eina i les tres condicions de camp per habilitar l'enviament.",
+    "cancelNotReceived": "El robot NO ha rebut la cancel·lació (sense connexió) — usa la parada d'emergència local."
   }
 }

@@ -62,7 +62,7 @@ class ConditionsIn(BaseModel):
     tempero: Literal["OK", "NOT_OK"]
     weather: Literal["CLEAR", "CLOUDY", "WINDY", "RAIN", "FOG", "SNOW"]
     vegetation: Literal["SHORT", "MEDIUM", "TALL"]
-    source: Literal["operator_confirmed", "telemetry"]
+    source: Literal["operator_confirmed"]
 
 
 class MissionDispatchIn(BaseModel):
@@ -71,7 +71,7 @@ class MissionDispatchIn(BaseModel):
     implement: str = "none"
     on_authority_loss: str = "stop_and_hold"
     max_speed: float = Field(default=1.0, gt=0.0, le=2.0)
-    window_seconds: float = Field(default=3600.0, ge=60.0, le=30 * 24 * 3600.0)
+    window_seconds: float = Field(default=3600.0, ge=60.0, le=8 * 3600.0)
     requires_local_engage: bool = True
     overrides: dict[str, OverrideIn] | None = None
     conditions: ConditionsIn
@@ -306,6 +306,12 @@ async def dispatch_robot_mission(
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"Unsupported implement: {body.implement}")
     if body.on_authority_loss not in POLICIES:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"Unsupported policy: {body.on_authority_loss}")
+    is_admin = bool(set(auth.roles) & {"TenantAdmin", "PlatformAdmin"})
+    if (not body.requires_local_engage or body.on_authority_loss == "finish_pass_then_stop") and not is_admin:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "Remote start without local engage or finish_pass_then_stop requires TenantAdmin role",
+        )
 
     orion = svc.orion(auth.tenant_id)
     try:
@@ -326,11 +332,21 @@ async def dispatch_robot_mission(
         if isinstance(parcel_id, str) and parcel_id.strip():
             try:
                 parcel = await orion.get_entity(parcel_id.strip())
-                loc = _orion_attr(parcel or {}, "location")
-                if isinstance(loc, dict) and loc.get("type") in ("Polygon", "MultiPolygon"):
-                    parcel_geom = loc
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code == 404:
+                    parcel = None
+                else:
+                    raise HTTPException(
+                        status.HTTP_502_BAD_GATEWAY, "Parcel boundary unavailable from context broker"
+                    ) from None
             except httpx.HTTPError:
-                logger.warning("Parcel geometry unavailable for %s", parcel_id)
+                raise HTTPException(
+                    status.HTTP_502_BAD_GATEWAY, "Parcel boundary unavailable from context broker"
+                ) from None
+            if parcel is not None:
+                loc = _orion_attr(parcel, "location")
+                if loc is not None:
+                    parcel_geom = loc
     finally:
         await orion.close()
 
@@ -398,7 +414,7 @@ async def dispatch_robot_mission(
 @router.post("/robots/{device_uuid}/missions/cancel", response_model=MissionCancelOut)
 async def cancel_robot_mission(
     device_uuid: UUID,
-    auth: AuthContext = Depends(_operator),
+    auth: AuthContext = Depends(_viewer),
     svc: Services = Depends(get_services),
 ):
     """Send a strict {"action": "CANCEL"} mission cancel command over Zenoh."""
@@ -406,7 +422,9 @@ async def cancel_robot_mission(
     try:
         pub = await svc.link.cancel_mission(auth.tenant_id, str(device_uuid))
     except LinkDown:
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Robot link is down") from None
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "Robot link is down; use the local E-Stop"
+        ) from None
     async with svc.db.tenant_tx(auth.tenant_id) as conn:
         await EnrollmentRepo(conn).add_event(str(device_uuid), auth.tenant_id, "MISSION_CANCELLED", auth.user_id, None)
     return MissionCancelOut(published=pub.published, robot_connected=pub.robot_connected, sent_at=pub.sent_at)

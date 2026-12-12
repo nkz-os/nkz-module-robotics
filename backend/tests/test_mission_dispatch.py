@@ -215,7 +215,17 @@ def test_fail_closed_on_missing_or_blocking_conditions_without_override():
             signer=signer,
             rover_id=ROVER_UUID,
             operation_entity=op,
-            conditions={"tempero": "OK", "weather": "RAIN", "vegetation": "SHORT", "source": "telemetry"},
+            parcel_geometry=_sample_parcel_geom(),
+            conditions={"tempero": "OK", "weather": "RAIN", "vegetation": "SHORT", "source": "operator_confirmed"},
+        )
+    # Client-asserted telemetry source rejected
+    with pytest.raises(MissionBuildError, match="conditions source"):
+        translate_operation_to_bundle(
+            signer=signer,
+            rover_id=ROVER_UUID,
+            operation_entity=op,
+            parcel_geometry=_sample_parcel_geom(),
+            conditions={"tempero": "OK", "weather": "CLEAR", "vegetation": "SHORT", "source": "telemetry"},
         )
     # Blocking tall vegetation without override rejected
     with pytest.raises(MissionBuildError, match="tall_vegetation override"):
@@ -223,6 +233,7 @@ def test_fail_closed_on_missing_or_blocking_conditions_without_override():
             signer=signer,
             rover_id=ROVER_UUID,
             operation_entity=op,
+            parcel_geometry=_sample_parcel_geom(),
             conditions={"tempero": "OK", "weather": "CLEAR", "vegetation": "TALL", "source": "operator_confirmed"},
         )
 
@@ -232,3 +243,231 @@ def test_wgs84_to_utm_zone_matches_iberia():
     assert z == 30
     assert 500_000 < e < 600_000
     assert 4_700_000 < n < 4_800_000
+
+
+# ── Regression tests for independent review blockers 1-3 ─────────────────────
+
+
+def test_blocker1_multipolygon_exclusions_expand_all_parts_and_unsupported_geom_fails():
+    signer = MissionSigner("nkz-platform-v1", TEST_SEED_HEX)
+    ok_conds = {"tempero": "OK", "weather": "CLEAR", "vegetation": "SHORT", "source": "operator_confirmed"}
+
+    # 3 distinct tree polygons inside one MultiPolygon must yield 3 keepouts, not 1
+    op = _sample_operation()
+    op["exclusionZones"] = {
+        "type": "Property",
+        "value": {
+            "type": "FeatureCollection",
+            "features": [
+                {
+                    "type": "Feature",
+                    "geometry": {
+                        "type": "MultiPolygon",
+                        "coordinates": [
+                            [[
+                                [-2.0909, 42.6345], [-2.0908, 42.6345], [-2.0908, 42.6346],
+                                [-2.0909, 42.6346], [-2.0909, 42.6345],
+                            ]],
+                            [[
+                                [-2.0906, 42.6345], [-2.0905, 42.6345], [-2.0905, 42.6346],
+                                [-2.0906, 42.6346], [-2.0906, 42.6345],
+                            ]],
+                            [[
+                                [-2.0903, 42.6345], [-2.0902, 42.6345], [-2.0902, 42.6346],
+                                [-2.0903, 42.6346], [-2.0903, 42.6345],
+                            ]],
+                        ],
+                    },
+                    "properties": {"id": "trees", "reason": "trees"},
+                }
+            ],
+        },
+    }
+    bundle = translate_operation_to_bundle(
+        signer=signer,
+        rover_id=ROVER_UUID,
+        operation_entity=op,
+        parcel_geometry=_sample_parcel_geom(),
+        implement="mister",
+        conditions=ok_conds,
+        now_s=1_700_000_000.0,
+    )
+    assert bundle.keepout_count == 3
+    assert len(bundle.grant["keepouts"]) == 3
+
+    # Point or LineString exclusion MUST raise MissionBuildError (never silently dropped)
+    for bad_geom in (
+        {"type": "Point", "coordinates": [-2.0905, 42.6345]},
+        {"type": "LineString", "coordinates": [[-2.0906, 42.6345], [-2.0904, 42.6345]]},
+    ):
+        op_bad = _sample_operation()
+        op_bad["exclusionZones"] = {
+            "type": "Property",
+            "value": {
+                "type": "FeatureCollection",
+                "features": [{"type": "Feature", "geometry": bad_geom, "properties": {"id": "pole"}}],
+            },
+        }
+        with pytest.raises(MissionBuildError, match="exclusion"):
+            translate_operation_to_bundle(
+                signer=signer,
+                rover_id=ROVER_UUID,
+                operation_entity=op_bad,
+                parcel_geometry=_sample_parcel_geom(),
+                implement="mister",
+                conditions=ok_conds,
+                now_s=1_700_000_000.0,
+            )
+
+
+def test_blocker2_concave_parcel_gt64_vertices_rejected_and_holes_become_keepouts():
+    signer = MissionSigner("nkz-platform-v1", TEST_SEED_HEX)
+    ok_conds = {"tempero": "OK", "weather": "CLEAR", "vegetation": "SHORT", "source": "operator_confirmed"}
+
+    # Concave L-shaped parcel with 90 vertices MUST be rejected (never enlarged via convex hull)
+    l_ring = []
+    # Bottom edge (20 pts), right-lower edge (15 pts), notch inner edges (25 pts), top-left (30 pts)
+    for i in range(20):
+        l_ring.append([-2.0910 + 0.0010 * (i / 20), 42.6340])
+    for i in range(15):
+        l_ring.append([-2.0900, 42.6340 + 0.0004 * (i / 15)])
+    for i in range(15):
+        l_ring.append([-2.0900 - 0.0005 * (i / 15), 42.6344])
+    for i in range(15):
+        l_ring.append([-2.0905, 42.6344 + 0.0004 * (i / 15)])
+    for i in range(15):
+        l_ring.append([-2.0905 - 0.0005 * (i / 15), 42.6348])
+    for i in range(10):
+        l_ring.append([-2.0910, 42.6348 - 0.0008 * (i / 10)])
+    l_ring.append(l_ring[0])
+    assert len(l_ring) > 64
+
+    with pytest.raises(MissionBuildError, match="64"):
+        translate_operation_to_bundle(
+            signer=signer,
+            rover_id=ROVER_UUID,
+            operation_entity=_sample_operation(),
+            parcel_geometry={"type": "Polygon", "coordinates": [l_ring]},
+            implement="mister",
+            conditions=ok_conds,
+            now_s=1_700_000_000.0,
+        )
+
+    # Parcel with an interior hole MUST encode the hole as a keepout (never dropped)
+    parcel_with_hole = {
+        "type": "Polygon",
+        "coordinates": [
+            [[-2.0910, 42.6340], [-2.0900, 42.6340], [-2.0900, 42.6348], [-2.0910, 42.6348], [-2.0910, 42.6340]],
+            [[-2.0907, 42.6342], [-2.0906, 42.6342], [-2.0906, 42.6343], [-2.0907, 42.6343], [-2.0907, 42.6342]],
+        ],
+    }
+    op_no_excl = _sample_operation()
+    op_no_excl.pop("exclusionZones", None)
+    bundle = translate_operation_to_bundle(
+        signer=signer,
+        rover_id=ROVER_UUID,
+        operation_entity=op_no_excl,
+        parcel_geometry=parcel_with_hole,
+        implement="mister",
+        conditions=ok_conds,
+        now_s=1_700_000_000.0,
+    )
+    assert bundle.keepout_count == 1
+    assert bundle.grant["keepouts"][0]["reason"] == "parcel_hole"
+
+
+def test_blocker3_non_transit_labour_requires_parcel_polygon_never_bbox_fallback():
+    signer = MissionSigner("nkz-platform-v1", TEST_SEED_HEX)
+    ok_conds = {"tempero": "OK", "weather": "CLEAR", "vegetation": "SHORT", "source": "operator_confirmed"}
+
+    with pytest.raises(MissionBuildError, match="Parcel boundary"):
+        translate_operation_to_bundle(
+            signer=signer,
+            rover_id=ROVER_UUID,
+            operation_entity=_sample_operation(),
+            parcel_geometry=None,
+            labour="mow",
+            implement="mower",
+            conditions=ok_conds,
+            now_s=1_700_000_000.0,
+        )
+
+
+def test_rejects_zero_area_geofence_finished_op_and_over_256_exclusions():
+    signer = MissionSigner("nkz-platform-v1", TEST_SEED_HEX)
+    ok_conds = {"tempero": "OK", "weather": "CLEAR", "vegetation": "SHORT", "source": "operator_confirmed"}
+
+    # Zero-area collinear geofence rejected
+    zero_parcel = {
+        "type": "Polygon",
+        "coordinates": [[[-2.0910, 42.6340], [-2.0905, 42.6340], [-2.0900, 42.6340], [-2.0910, 42.6340]]],
+    }
+    with pytest.raises(MissionBuildError, match="area"):
+        translate_operation_to_bundle(
+            signer=signer,
+            rover_id=ROVER_UUID,
+            operation_entity=_sample_operation(),
+            parcel_geometry=zero_parcel,
+            implement="mister",
+            conditions=ok_conds,
+            now_s=1_700_000_000.0,
+        )
+
+    # Finished operation rejected
+    finished_op = {**_sample_operation(), "status": {"type": "Property", "value": "finished"}}
+    with pytest.raises(MissionBuildError, match="status"):
+        translate_operation_to_bundle(
+            signer=signer,
+            rover_id=ROVER_UUID,
+            operation_entity=finished_op,
+            parcel_geometry=_sample_parcel_geom(),
+            implement="mister",
+            conditions=ok_conds,
+            now_s=1_700_000_000.0,
+        )
+
+    # >256 exclusions rejected (never silently truncated)
+    many_feats = [
+        {
+            "type": "Feature",
+            "geometry": {
+                "type": "Polygon",
+                "coordinates": [[
+                    [-2.0906, 42.6345],
+                    [-2.0905, 42.6345],
+                    [-2.0905, 42.6346],
+                    [-2.0906, 42.6346],
+                    [-2.0906, 42.6345],
+                ]],
+            },
+            "properties": {"id": f"ex-{i}"},
+        }
+        for i in range(257)
+    ]
+    op_many = _sample_operation()
+    op_many["exclusionZones"] = {"type": "Property", "value": {"type": "FeatureCollection", "features": many_feats}}
+    with pytest.raises(MissionBuildError, match="256"):
+        translate_operation_to_bundle(
+            signer=signer,
+            rover_id=ROVER_UUID,
+            operation_entity=op_many,
+            parcel_geometry=_sample_parcel_geom(),
+            implement="mister",
+            conditions=ok_conds,
+            now_s=1_700_000_000.0,
+        )
+
+
+def test_blocker3_and_4_fleet_error_semantics():
+    """Verify fleet API propagates 502 on parcel fetch failure and directs to local E-Stop on cancel 503."""
+    import inspect
+
+    from app.api import fleet
+
+    dispatch_src = inspect.getsource(fleet.dispatch_robot_mission)
+    assert "Parcel boundary unavailable from context broker" in dispatch_src
+    assert "HTTP_502_BAD_GATEWAY" in dispatch_src
+
+    cancel_src = inspect.getsource(fleet.cancel_robot_mission)
+    assert "use the local E-Stop" in cancel_src
+

@@ -1,8 +1,9 @@
-"""Plan 2 signed mission builder: Orion-LD AgriParcelOperation -> Ed25519 grant + mission.
+"""Signed mission builder: Orion-LD AgriParcelOperation -> Ed25519 grant + mission.
 
 Pure Python (cryptography + stdlib only; no FastAPI/Zenoh/Orion I/O).
-Produces grants and missions bit-for-bit compatible with Tartalo's
-``grant_logic.py`` and ``mission_object.py`` (CONTRATO_ROS.md §10 / §23).
+Fail-closed on any exclusion geometry that cannot be represented, on any parcel
+boundary exceeding the 64-vertex limit or missing for non-transit work, and on
+missing/unoverridden field conditions.
 """
 
 from __future__ import annotations
@@ -28,12 +29,15 @@ VALID_TEMPERO = ("OK", "NOT_OK")
 VALID_WEATHER = ("CLEAR", "CLOUDY", "WINDY", "RAIN", "FOG", "SNOW")
 BAD_WEATHER = ("RAIN", "FOG", "SNOW")
 VALID_VEGETATION = ("SHORT", "MEDIUM", "TALL")
-VALID_CONDITION_SOURCES = ("operator_confirmed", "telemetry")
+VALID_CONDITION_SOURCES = ("operator_confirmed",)
+NON_DISPATCHABLE_OP_STATUSES = ("finished", "cancelled", "completed", "aborted")
 
-MAX_WINDOW_S = 30 * 24 * 3600.0
+MAX_WINDOW_S = 8 * 3600.0
 MAX_SPEED_MPS = 2.0
 MAX_VERTICES = 64
 MIN_VERTICES = 3
+MIN_AREA_M2 = 10.0
+MAX_AREA_M2 = 10_000_000.0
 MAX_KEEPOUTS = 256
 MIN_GEOFENCE_MARGIN_M = 8.0
 
@@ -50,13 +54,13 @@ class MissionBuildError(ValueError):
 class SignedMissionBundle:
     grant: dict[str, Any]
     mission: dict[str, Any]
-    conditions: dict[str, Any] | None
+    conditions: dict[str, Any]
     waypoint_count: int
     keepout_count: int
 
 
 def canonical_bytes(obj: Any) -> bytes:
-    """JCS-canonical JSON matching Tartalo's ``grant_logic.canonical_bytes``."""
+    """Deterministic compact JSON over UTF-8, rejecting NaN/Infinity."""
     return json.dumps(
         obj,
         sort_keys=True,
@@ -67,7 +71,7 @@ def canonical_bytes(obj: Any) -> bytes:
 
 
 def wgs84_to_utm(lat_deg: float, lon_deg: float) -> tuple[float, float, int]:
-    """USGS transverse Mercator WGS84 -> UTM (matches ``mission_logic.wgs84_to_utm``)."""
+    """USGS transverse Mercator WGS84 -> UTM."""
     e2 = _WGS84_F * (2.0 - _WGS84_F)
     ep2 = e2 / (1.0 - e2)
     zone = max(1, min(60, int((lon_deg + 180.0) // 6.0) + 1))
@@ -111,7 +115,7 @@ def wgs84_to_utm(lat_deg: float, lon_deg: float) -> tuple[float, float, int]:
 
 
 class MissionSigner:
-    """Ed25519 signer for Plan 2 mission grants and mission payloads."""
+    """Ed25519 signer for mission grants and mission payloads."""
 
     def __init__(self, key_id: str, private_key_hex: str):
         key_id = key_id.strip()
@@ -170,16 +174,75 @@ def _orion_attr(entity: dict[str, Any], name: str) -> Any:
     return None
 
 
-def _strip_closing_vertex(ring: list[list[float]]) -> list[list[float]]:
-    if len(ring) >= 2 and abs(ring[0][0] - ring[-1][0]) < 1e-12 and abs(ring[0][1] - ring[-1][1]) < 1e-12:
-        return ring[:-1]
-    return list(ring)
+def _polygon_area(vertices: list[list[float]]) -> float:
+    total = 0.0
+    n = len(vertices)
+    for i in range(n):
+        x1, y1 = vertices[i][0], vertices[i][1]
+        x2, y2 = vertices[(i + 1) % n][0], vertices[(i + 1) % n][1]
+        total += x1 * y2 - x2 * y1
+    return total / 2.0
+
+
+def _segments_intersect(p1: list[float], p2: list[float], p3: list[float], p4: list[float]) -> bool:
+    def orient(a: list[float], b: list[float], c: list[float]) -> int:
+        v = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+        if v > 1e-12:
+            return 1
+        if v < -1e-12:
+            return -1
+        return 0
+
+    def on_seg(a: list[float], b: list[float], p: list[float]) -> bool:
+        return (
+            min(a[0], b[0]) - 1e-12 <= p[0] <= max(a[0], b[0]) + 1e-12
+            and min(a[1], b[1]) - 1e-12 <= p[1] <= max(a[1], b[1]) + 1e-12
+        )
+
+    d1 = orient(p3, p4, p1)
+    d2 = orient(p3, p4, p2)
+    d3 = orient(p1, p2, p3)
+    d4 = orient(p1, p2, p4)
+    if d1 != d2 and d3 != d4:
+        return True
+    if d1 == 0 and on_seg(p3, p4, p1):
+        return True
+    if d2 == 0 and on_seg(p3, p4, p2):
+        return True
+    if d3 == 0 and on_seg(p1, p2, p3):
+        return True
+    return bool(d4 == 0 and on_seg(p1, p2, p4))
+
+
+def _polygon_is_simple(vertices: list[list[float]]) -> bool:
+    n = len(vertices)
+    for i in range(n):
+        a1, a2 = vertices[i], vertices[(i + 1) % n]
+        for j in range(i + 1, n):
+            b1, b2 = vertices[j], vertices[(j + 1) % n]
+            if j == i + 1 or (i == 0 and j == n - 1):
+                continue
+            if _segments_intersect(a1, a2, b1, b2):
+                return False
+    return True
+
+
+def _strip_closing_and_dupes(ring: list[list[float]]) -> list[list[float]]:
+    out: list[list[float]] = []
+    for pt in ring:
+        p = [round(pt[0], 3), round(pt[1], 3)]
+        if out and abs(out[-1][0] - p[0]) < 1e-9 and abs(out[-1][1] - p[1]) < 1e-9:
+            continue
+        out.append(p)
+    if len(out) >= 2 and abs(out[0][0] - out[-1][0]) < 1e-9 and abs(out[0][1] - out[-1][1]) < 1e-9:
+        out.pop()
+    return out
 
 
 def _convex_hull(points: list[tuple[float, float]]) -> list[list[float]]:
     pts = sorted(set(points))
     if len(pts) <= 2:
-        return [[p[0], p[1]] for p in pts]
+        return [[round(p[0], 3), round(p[1], 3)] for p in pts]
 
     def cross(o: tuple[float, float], a: tuple[float, float], b: tuple[float, float]) -> float:
         return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
@@ -198,38 +261,105 @@ def _convex_hull(points: list[tuple[float, float]]) -> list[list[float]]:
     return [[round(p[0], 3), round(p[1], 3)] for p in hull]
 
 
-def _simplify_ring(pts: list[list[float]], max_vertices: int = MAX_VERTICES) -> list[list[float]]:
-    pts = _strip_closing_vertex(pts)
-    if len(pts) <= max_vertices:
-        return [[round(p[0], 3), round(p[1], 3)] for p in pts]
-    # Convex hull always encloses the original ring conservatively and is guaranteed simple.
-    hull = _convex_hull([(p[0], p[1]) for p in pts])
-    if len(hull) <= max_vertices:
-        return hull
-    step = max(1, math.ceil(len(hull) / max_vertices))
-    return hull[::step][:max_vertices]
+def _parse_wgs84_ring(raw_ring: Any, *, context: str) -> list[tuple[float, float]]:
+    if not isinstance(raw_ring, list) or len(raw_ring) < MIN_VERTICES:
+        raise MissionBuildError(f"Invalid {context} ring: expected at least {MIN_VERTICES} coordinates")
+    out: list[tuple[float, float]] = []
+    for pt in raw_ring:
+        if not isinstance(pt, (list, tuple)) or len(pt) < 2:
+            raise MissionBuildError(f"Invalid coordinate in {context}")
+        lon, lat = float(pt[0]), float(pt[1])
+        if not (math.isfinite(lat) and math.isfinite(lon) and -90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
+            raise MissionBuildError(f"Non-finite or out-of-range WGS84 coordinate in {context}")
+        out.append((lon, lat))
+    return out
 
 
-def _extract_outer_ring_wgs84(geom: dict[str, Any] | None) -> list[tuple[float, float]] | None:
+def _extract_parcel_rings_wgs84(
+    geom: dict[str, Any],
+) -> tuple[list[tuple[float, float]], list[list[tuple[float, float]]]]:
+    """Extract (outer_ring, hole_rings) from a parcel Polygon (or single-part MultiPolygon).
+
+    Raises MissionBuildError on unsupported geometry or multi-part MultiPolygon so parts
+    and holes are never silently dropped.
+    """
     if not isinstance(geom, dict):
-        return None
+        raise MissionBuildError("Parcel boundary must be a GeoJSON Polygon")
     gtype = geom.get("type")
     coords = geom.get("coordinates")
-    if not coords:
-        return None
-    if gtype == "Polygon" and isinstance(coords[0], list):
-        ring = coords[0]
-    elif gtype == "MultiPolygon" and isinstance(coords[0], list) and isinstance(coords[0][0], list):
-        ring = coords[0][0]
+    if gtype == "Polygon" and isinstance(coords, list) and coords:
+        rings = coords
+    elif gtype == "MultiPolygon" and isinstance(coords, list):
+        if len(coords) != 1 or not isinstance(coords[0], list) or not coords[0]:
+            raise MissionBuildError("MultiPolygon parcel with multiple parts is not supported")
+        rings = coords[0]
     else:
-        return None
-    out: list[tuple[float, float]] = []
-    for pt in ring:
-        if isinstance(pt, (list, tuple)) and len(pt) >= 2:
-            lon, lat = float(pt[0]), float(pt[1])
-            if math.isfinite(lat) and math.isfinite(lon):
-                out.append((lon, lat))
-    return out if len(out) >= 3 else None
+        raise MissionBuildError(f"Unsupported parcel boundary geometry type: {gtype!r}")
+    outer = _parse_wgs84_ring(rings[0], context="parcel outer boundary")
+    holes = [_parse_wgs84_ring(r, context=f"parcel hole {i + 1}") for i, r in enumerate(rings[1:])]
+    return outer, holes
+
+
+def _extract_exclusion_rings_wgs84(geom: Any) -> list[list[tuple[float, float]]]:
+    """Extract one outer ring per polygon part from a Polygon or MultiPolygon exclusion.
+
+    Raises MissionBuildError on any non-polygonal geometry (Point, LineString, etc.) so
+    exclusions are never silently dropped.
+    """
+    if not isinstance(geom, dict):
+        raise MissionBuildError("Exclusion zone feature has missing or invalid geometry")
+    gtype = geom.get("type")
+    coords = geom.get("coordinates")
+    if gtype == "Polygon" and isinstance(coords, list) and coords:
+        return [_parse_wgs84_ring(coords[0], context="exclusion polygon")]
+    if gtype == "MultiPolygon" and isinstance(coords, list) and coords:
+        rings: list[list[tuple[float, float]]] = []
+        for idx, part in enumerate(coords):
+            if not isinstance(part, list) or not part:
+                raise MissionBuildError(f"Invalid exclusion MultiPolygon part {idx + 1}")
+            rings.append(_parse_wgs84_ring(part[0], context=f"exclusion MultiPolygon part {idx + 1}"))
+        return rings
+    raise MissionBuildError(
+        f"Unsupported exclusion geometry type {gtype!r}: only Polygon and MultiPolygon can be encoded as keepouts"
+    )
+
+
+def _prepare_geofence_polygon(pts: list[list[float]]) -> list[list[float]]:
+    """Validate outer geofence strictly WITHOUT enlarging (no convex hull fallback)."""
+    poly = _strip_closing_and_dupes(pts)
+    if len(poly) < MIN_VERTICES:
+        raise MissionBuildError("Parcel geofence has fewer than 3 distinct vertices")
+    if len(poly) > MAX_VERTICES:
+        raise MissionBuildError(
+            f"Parcel geofence has {len(poly)} vertices (maximum {MAX_VERTICES}); "
+            "simplify inward before dispatch (outer boundary is never enlarged)"
+        )
+    if not _polygon_is_simple(poly):
+        raise MissionBuildError("Parcel geofence is self-intersecting")
+    area = abs(_polygon_area(poly))
+    if not (MIN_AREA_M2 <= area <= MAX_AREA_M2):
+        raise MissionBuildError(f"Parcel geofence area {area:.2f} m² is out of bounds [{MIN_AREA_M2}, {MAX_AREA_M2}]")
+    return poly
+
+
+def _prepare_keepout_polygon(pts: list[list[float]], *, label: str) -> list[list[float]]:
+    """Validate a keepout polygon. For >64 vertices, convex hull is strictly conservative
+    (it can only enlarge the forbidden zone, never shrink it)."""
+    poly = _strip_closing_and_dupes(pts)
+    if len(poly) > MAX_VERTICES:
+        poly = _convex_hull([(p[0], p[1]) for p in poly])
+    if len(poly) < MIN_VERTICES:
+        raise MissionBuildError(f"Exclusion {label!r} has fewer than 3 distinct vertices")
+    if len(poly) > MAX_VERTICES:
+        raise MissionBuildError(f"Exclusion {label!r} exceeds {MAX_VERTICES} vertices even after convex hull")
+    if not _polygon_is_simple(poly):
+        # Conservative fallback: convex hull encloses the entire non-simple exclusion.
+        poly = _convex_hull([(p[0], p[1]) for p in poly])
+        if len(poly) < MIN_VERTICES or len(poly) > MAX_VERTICES or not _polygon_is_simple(poly):
+            raise MissionBuildError(f"Exclusion {label!r} could not be converted to a simple polygon")
+    if abs(_polygon_area(poly)) <= 1e-3:
+        raise MissionBuildError(f"Exclusion {label!r} has zero area")
+    return poly
 
 
 def _line_coords_wgs84(geom: dict[str, Any] | None) -> list[list[tuple[float, float]]]:
@@ -292,7 +422,6 @@ def _collect_route_segments(
     for seg in _line_coords_wgs84(_orion_attr(entity, "returnPath")):
         segments.append((seg, "TRANSIT", None, None))
 
-    # Fallback: if an operation stores a bare LineString/MultiLineString in location
     if not segments:
         for seg in _line_coords_wgs84(_orion_attr(entity, "location")):
             segments.append((seg, "WORK", None, None))
@@ -332,10 +461,14 @@ def translate_operation_to_bundle(
     grant_id: str | None = None,
     mission_id: str | None = None,
 ) -> SignedMissionBundle:
-    """Translate an Orion-LD AgriParcelOperation into a signed Plan 2 grant + mission."""
+    """Translate an Orion-LD AgriParcelOperation into a signed grant + mission."""
     import time
 
     now = float(now_s if now_s is not None else time.time())
+    op_status = str(_orion_attr(operation_entity, "status") or "").strip().lower()
+    if op_status in NON_DISPATCHABLE_OP_STATUSES:
+        raise MissionBuildError(f"Operation status {op_status!r} cannot be dispatched")
+
     resolved_labour = (labour or _infer_labour(_orion_attr(operation_entity, "operationType"))).strip()
     if resolved_labour not in LABOURS:
         raise MissionBuildError(f"Unsupported labour {resolved_labour!r}; expected one of {LABOURS}")
@@ -378,13 +511,20 @@ def translate_operation_to_bundle(
     if vegetation == "TALL" and "tall_vegetation" not in ov:
         raise MissionBuildError("Vegetation is TALL; explicit tall_vegetation override with reason is required")
 
+    # Blocker 3: non-transit work MUST have a real parcel boundary polygon (never bbox fallback).
+    parcel_ring: list[tuple[float, float]] | None = None
+    parcel_holes: list[list[tuple[float, float]]] = []
+    if parcel_geometry is not None:
+        parcel_ring, parcel_holes = _extract_parcel_rings_wgs84(parcel_geometry)
+    elif resolved_labour != "transit":
+        raise MissionBuildError("Parcel boundary polygon is required for non-transit operations")
+
     segments = _collect_route_segments(operation_entity)
     if not segments:
         raise MissionBuildError("Operation has no route geometry (swaths/accessPath/location)")
 
-    parcel_ring = _extract_outer_ring_wgs84(parcel_geometry)
     all_wgs84 = [pt for seg, _, _, _ in segments for pt in seg]
-    if parcel_ring:
+    if parcel_ring is not None:
         origin_lon = sum(p[0] for p in parcel_ring) / len(parcel_ring)
         origin_lat = sum(p[1] for p in parcel_ring) / len(parcel_ring)
     else:
@@ -422,7 +562,6 @@ def translate_operation_to_bundle(
                 wp["vra_rate_pct"] = round(vra_pct, 2)
             if zone_id:
                 wp["zone_id"] = zone_id
-            # Deduplicate zero-length consecutive points with identical phase.
             if (
                 waypoints
                 and abs(waypoints[-1]["x"] - x) < 0.05
@@ -435,50 +574,60 @@ def translate_operation_to_bundle(
     if not waypoints:
         raise MissionBuildError("Operation yielded zero valid waypoints")
 
-    # Project parcel geofence (or padded bounding box around route for transit operations).
-    if parcel_ring:
-        geofence = _simplify_ring([[proj(lon, lat)[0], proj(lon, lat)[1]] for lon, lat in parcel_ring])
+    # Blocker 2: validate geofence strictly (never enlarge via convex hull).
+    if parcel_ring is not None:
+        geofence = _prepare_geofence_polygon([[proj(lon, lat)[0], proj(lon, lat)[1]] for lon, lat in parcel_ring])
     else:
+        # Transit-only bounding box around route.
         xs = [w["x"] for w in waypoints]
         ys = [w["y"] for w in waypoints]
         min_x, max_x = min(xs) - MIN_GEOFENCE_MARGIN_M, max(xs) + MIN_GEOFENCE_MARGIN_M
         min_y, max_y = min(ys) - MIN_GEOFENCE_MARGIN_M, max(ys) + MIN_GEOFENCE_MARGIN_M
-        geofence = [
+        geofence = _prepare_geofence_polygon([
             [round(min_x, 3), round(min_y, 3)],
             [round(max_x, 3), round(min_y, 3)],
             [round(max_x, 3), round(max_y, 3)],
             [round(min_x, 3), round(max_y, 3)],
-        ]
-
-    if len(geofence) < MIN_VERTICES:
-        raise MissionBuildError("Parcel geofence has fewer than 3 vertices")
+        ])
 
     not_before = math.floor(now) - 5
     not_after = math.floor(now + window_seconds)
 
-    # Project exclusionZones into dated keepouts.
     keepouts: list[dict[str, Any]] = []
+
+    def _add_keepout(kid: str, ring_wgs84: list[tuple[float, float]], reason: str) -> None:
+        if len(keepouts) >= MAX_KEEPOUTS:
+            raise MissionBuildError(f"Operation exceeds maximum supported keepouts ({MAX_KEEPOUTS})")
+        poly = _prepare_keepout_polygon([[proj(lon, lat)[0], proj(lon, lat)[1]] for lon, lat in ring_wgs84], label=kid)
+        keepouts.append(
+            {
+                "id": kid,
+                "polygon": poly,
+                "not_before": not_before,
+                "not_after": not_after,
+                "reason": reason,
+            }
+        )
+
+    # Blocker 2: parcel interior holes become explicit keepouts (never dropped).
+    for h_idx, hole_ring in enumerate(parcel_holes):
+        _add_keepout(f"parcel-hole-{h_idx + 1}", hole_ring, "parcel_hole")
+
+    # Blocker 1: every exclusion part becomes a keepout; unsupported geometries raise 422.
     zones_fc = _orion_attr(operation_entity, "exclusionZones")
-    if isinstance(zones_fc, dict):
-        for idx, feat in enumerate((zones_fc.get("features") or [])[:MAX_KEEPOUTS]):
+    if zones_fc is not None:
+        if not isinstance(zones_fc, dict) or not isinstance(zones_fc.get("features"), list):
+            raise MissionBuildError("Invalid exclusionZones format: expected GeoJSON FeatureCollection")
+        for idx, feat in enumerate(zones_fc["features"]):
             if not isinstance(feat, dict):
-                continue
-            ring = _extract_outer_ring_wgs84(feat.get("geometry"))
-            if not ring:
-                continue
+                raise MissionBuildError(f"Invalid exclusion feature at index {idx}")
             props = feat.get("properties") or {}
-            poly = _simplify_ring([[proj(lon, lat)[0], proj(lon, lat)[1]] for lon, lat in ring])
-            if len(poly) < MIN_VERTICES:
-                continue
-            keepouts.append(
-                {
-                    "id": str(props.get("id") or props.get("name") or f"exclusion-{idx + 1}"),
-                    "polygon": poly,
-                    "not_before": not_before,
-                    "not_after": not_after,
-                    "reason": str(props.get("reason") or props.get("type") or "gis_exclusion"),
-                }
-            )
+            base_id = str(props.get("id") or props.get("name") or f"exclusion-{idx + 1}")
+            reason = str(props.get("reason") or props.get("type") or "gis_exclusion")
+            rings = _extract_exclusion_rings_wgs84(feat.get("geometry"))
+            for part_idx, ring in enumerate(rings):
+                kid = base_id if len(rings) == 1 else f"{base_id}-{part_idx + 1}"
+                _add_keepout(kid, ring, reason)
 
     op_id = str(operation_entity.get("id") or "")
     parcel_id = _orion_attr(operation_entity, "hasAgriParcel")
@@ -506,6 +655,14 @@ def translate_operation_to_bundle(
     }
     signed_grant, g_hash = signer.sign_grant(grant_unsigned)
 
+    cond_payload: dict[str, Any] = {
+        "tempero": tempero,
+        "weather": weather,
+        "vegetation": vegetation,
+        "source": cond_source,
+        "as_of": float(conditions.get("as_of", now)),
+    }
+
     mission_unsigned: dict[str, Any] = {
         "v": MISSION_SCHEMA_VERSION,
         "id": m_id,
@@ -518,6 +675,7 @@ def translate_operation_to_bundle(
         },
         "on_authority_loss": on_authority_loss,
         "constraints": {"max_speed": round(float(max_speed), 3)},
+        "conditions": cond_payload,
         "signature": "",
     }
     if op_id:
@@ -528,14 +686,6 @@ def translate_operation_to_bundle(
         mission_unsigned["overrides"] = overrides
 
     signed_mission = signer.sign_mission(mission_unsigned)
-
-    cond_payload: dict[str, Any] = {
-        "tempero": tempero,
-        "weather": weather,
-        "vegetation": vegetation,
-        "source": cond_source,
-        "as_of": float(conditions.get("as_of", now)),
-    }
 
     return SignedMissionBundle(
         grant=signed_grant,

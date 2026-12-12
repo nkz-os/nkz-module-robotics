@@ -121,7 +121,7 @@
     "sentOffline": "Misión firmada {{id}} publicada (robot desconectado del router).",
     "summary": "{{wp}} puntos · {{ko}} exclusiones",
     "cancelSent": "Cancelación de misión enviada al robot.",
-    "cancelFailed": "No se pudo cancelar la misión.",
+    "cancelFailed": "No se pudo cancelar la misión — usa la parada de emergencia local.",
     "loadError": "No se pudieron cargar las operaciones planificadas.",
     "unavailable": "Envío de misiones no disponible (revisa la clave de firma o el enlace).",
     "failed": "No se pudo enviar la misión.",
@@ -133,6 +133,7 @@
     "overrideReason": "Motivo de anulación obligatorio ({{gate}})",
     "overridePlaceholder": "Explica por qué es seguro operar bajo esta condición",
     "requireLocalEngage": "Exigir confirmación física local en el rover antes de moverse",
-    "confirmConditionsHint": "Confirma las tres condiciones de campo (y motivo si aplica) para habilitar el envío."
+    "confirmConditionsHint": "Selecciona operación, labor, apero y las tres condiciones de campo para habilitar el envío.",
+    "cancelNotReceived": "El robot NO recibió la cancelación (sin conexión) — usa la parada de emergencia local."
   }
 }
