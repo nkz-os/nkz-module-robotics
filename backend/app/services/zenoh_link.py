@@ -298,12 +298,19 @@ class ZenohLink:
         })
         return MissionPublishResult(published=True, robot_connected=robot_connected, sent_at=sent_at)
 
-    async def cancel_mission(self, tenant_id: str, device_uuid: str) -> MissionPublishResult:
-        """Publish strict {"action": "CANCEL"} on mission/cancel."""
+    async def cancel_mission(
+        self,
+        tenant_id: str,
+        device_uuid: str,
+        payload: dict[str, Any] | None = None,
+    ) -> MissionPublishResult:
+        """Publish mission cancel (signed revocation when available, else strict CANCEL)."""
+        raw = json.dumps(payload, separators=(",", ":")) if payload is not None else CANCEL_PAYLOAD
         robot_connected, sent_at = await self._publish_downlink(
-            tenant_id, device_uuid, "mission/cancel", CANCEL_PAYLOAD, urgent=True)
+            tenant_id, device_uuid, "mission/cancel", raw, urgent=True)
         logger.warning("Mission cancel sent", extra={
             "tenant_id": tenant_id, "device_uuid": device_uuid, "robot_connected": robot_connected,
+            "signed_revocation": bool(payload and payload.get("signature")),
         })
         return MissionPublishResult(published=True, robot_connected=robot_connected, sent_at=sent_at)
 

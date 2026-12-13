@@ -320,29 +320,28 @@ def test_blocker1_multipolygon_exclusions_expand_all_parts_and_unsupported_geom_
             )
 
 
-def test_blocker2_concave_parcel_gt64_vertices_rejected_and_holes_become_keepouts():
+def test_blocker2_concave_parcel_gt_max_vertices_rejected_and_holes_become_keepouts():
     signer = MissionSigner("nkz-platform-v1", TEST_SEED_HEX)
     ok_conds = {"tempero": "OK", "weather": "CLEAR", "vegetation": "SHORT", "source": "operator_confirmed"}
 
-    # Concave L-shaped parcel with 90 vertices MUST be rejected (never enlarged via convex hull)
+    # Concave L-shaped parcel with >512 vertices MUST be rejected (never enlarged via convex hull)
     l_ring = []
-    # Bottom edge (20 pts), right-lower edge (15 pts), notch inner edges (25 pts), top-left (30 pts)
-    for i in range(20):
-        l_ring.append([-2.0910 + 0.0010 * (i / 20), 42.6340])
-    for i in range(15):
-        l_ring.append([-2.0900, 42.6340 + 0.0004 * (i / 15)])
-    for i in range(15):
-        l_ring.append([-2.0900 - 0.0005 * (i / 15), 42.6344])
-    for i in range(15):
-        l_ring.append([-2.0905, 42.6344 + 0.0004 * (i / 15)])
-    for i in range(15):
-        l_ring.append([-2.0905 - 0.0005 * (i / 15), 42.6348])
-    for i in range(10):
-        l_ring.append([-2.0910, 42.6348 - 0.0008 * (i / 10)])
+    for i in range(100):
+        l_ring.append([-2.0910 + 0.0010 * (i / 100), 42.6340])
+    for i in range(90):
+        l_ring.append([-2.0900, 42.6340 + 0.0004 * (i / 90)])
+    for i in range(90):
+        l_ring.append([-2.0900 - 0.0005 * (i / 90), 42.6344])
+    for i in range(90):
+        l_ring.append([-2.0905, 42.6344 + 0.0004 * (i / 90)])
+    for i in range(90):
+        l_ring.append([-2.0905 - 0.0005 * (i / 90), 42.6348])
+    for i in range(60):
+        l_ring.append([-2.0910, 42.6348 - 0.0008 * (i / 60)])
     l_ring.append(l_ring[0])
-    assert len(l_ring) > 64
+    assert len(l_ring) > 512
 
-    with pytest.raises(MissionBuildError, match="64"):
+    with pytest.raises(MissionBuildError, match="512"):
         translate_operation_to_bundle(
             signer=signer,
             rover_id=ROVER_UUID,
@@ -542,4 +541,180 @@ def test_second_pass_c_mission_schema_version_is_2():
     )
     assert MISSION_SCHEMA_VERSION == 2
     assert bundle.mission["v"] == 2
+
+
+def _synthetic_concave_wgs84_ring(
+    n_vertices: int,
+    *,
+    center_lon: float = -2.0905,
+    center_lat: float = 42.6345,
+    r_outer_deg: float = 0.0012,
+    r_inner_deg: float = 0.00095,
+) -> list[list[float]]:
+    """Procedurally generated concave closed GeoJSON ring (synthetic test data only)."""
+    import math
+
+    ring = []
+    for i in range(n_vertices):
+        ang = 2.0 * math.pi * i / n_vertices
+        r = r_outer_deg if (i % 4 != 0) else r_inner_deg
+        ring.append([
+            round(center_lon + r * math.cos(ang), 7),
+            round(center_lat + r * 0.75 * math.sin(ang), 7),
+        ])
+    ring.append(ring[0])
+    return ring
+
+
+def test_accepts_ref_agri_parcel_and_prefers_has_agri_parcel():
+    from app.services.mission_dispatch import extract_parcel_id
+
+    op_ref = _sample_operation()
+    parcel_urn = op_ref.pop("hasAgriParcel")["object"]
+    op_ref["refAgriParcel"] = {"type": "Relationship", "object": parcel_urn}
+    assert extract_parcel_id(op_ref) == parcel_urn
+
+    signer = MissionSigner("nkz-platform-v1", TEST_SEED_HEX)
+    ok_conds = {"tempero": "OK", "weather": "CLEAR", "vegetation": "SHORT", "source": "operator_confirmed"}
+    bundle = translate_operation_to_bundle(
+        signer=signer,
+        rover_id=ROVER_UUID,
+        operation_entity=op_ref,
+        parcel_geometry=_sample_parcel_geom(),
+        implement="mister",
+        conditions=ok_conds,
+        now_s=1_700_000_000.0,
+    )
+    assert bundle.grant["parcel_id"] == parcel_urn
+
+    # hasAgriParcel takes precedence if both are present
+    op_both = {
+        **op_ref,
+        "hasAgriParcel": {"type": "Relationship", "object": "urn:ngsi-ld:AgriParcel:acme:canonical"},
+    }
+    assert extract_parcel_id(op_both) == "urn:ngsi-ld:AgriParcel:acme:canonical"
+
+
+def test_synthetic_236_vertex_concave_with_70_vertex_hole_and_512_cap():
+    signer = MissionSigner("nkz-platform-v1", TEST_SEED_HEX)
+    ok_conds = {"tempero": "OK", "weather": "CLEAR", "vegetation": "SHORT", "source": "operator_confirmed"}
+
+    outer_236 = _synthetic_concave_wgs84_ring(236)
+    hole_70 = _synthetic_concave_wgs84_ring(
+        70, center_lon=-2.0902, center_lat=42.6346, r_outer_deg=0.00018, r_inner_deg=0.00015
+    )
+    bundle = translate_operation_to_bundle(
+        signer=signer,
+        rover_id=ROVER_UUID,
+        operation_entity=_sample_operation(),
+        parcel_geometry={"type": "Polygon", "coordinates": [outer_236, hole_70]},
+        implement="mister",
+        conditions=ok_conds,
+        now_s=1_700_000_000.0,
+    )
+    assert len(bundle.grant["geofence"]) == 236
+    hole_keepouts = [k for k in bundle.grant["keepouts"] if k["reason"] == "parcel_hole"]
+    assert len(hole_keepouts) == 1
+    assert len(hole_keepouts[0]["polygon"]) == 70
+
+    # 512 vertices exact is accepted; 513 is rejected
+    outer_512 = _synthetic_concave_wgs84_ring(512)
+    b512 = translate_operation_to_bundle(
+        signer=signer,
+        rover_id=ROVER_UUID,
+        operation_entity=_sample_operation(),
+        parcel_geometry={"type": "Polygon", "coordinates": [outer_512]},
+        implement="mister",
+        conditions=ok_conds,
+        now_s=1_700_000_000.0,
+    )
+    assert len(b512.grant["geofence"]) == 512
+
+    outer_513 = _synthetic_concave_wgs84_ring(513)
+    with pytest.raises(MissionBuildError, match="512"):
+        translate_operation_to_bundle(
+            signer=signer,
+            rover_id=ROVER_UUID,
+            operation_entity=_sample_operation(),
+            parcel_geometry={"type": "Polygon", "coordinates": [outer_513]},
+            implement="mister",
+            conditions=ok_conds,
+            now_s=1_700_000_000.0,
+        )
+
+
+def test_pnd750_sign_cancel_and_cancel_endpoint_revokes_latest_grant():
+    import asyncio
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+    from uuid import UUID
+
+    from app.api import fleet
+    from app.middleware import AuthContext
+    from app.services.zenoh_link import MissionPublishResult
+
+    signer = MissionSigner("nkz-platform-v1", TEST_SEED_HEX)
+    g_hash = "a" * 64
+    signed = signer.sign_cancel(ROVER_UUID, grant_id="grant-99", grant_hash=g_hash, now_s=1_700_000_500.0)
+    assert signed["v"] == 1
+    assert signed["action"] == "CANCEL"
+    assert signed["rover_id"] == ROVER_UUID
+    assert signed["grant_id"] == "grant-99"
+    assert signed["grant_hash"] == g_hash
+    assert signed["issuer_key_id"] == "nkz-platform-v1"
+
+    pub = Ed25519PublicKey.from_public_bytes(bytes.fromhex(signer.public_key_hex))
+    unsigned = dict(signed, signature="")
+    pub.verify(bytes.fromhex(signed["signature"]), canonical_bytes(unsigned))
+
+    # Empty optional grant_hash omitted so canonical signature stays intact after sanitization
+    signed_id_only = signer.sign_cancel(ROVER_UUID, grant_id="grant-100", now_s=1_700_000_501.0)
+    assert "grant_hash" not in signed_id_only
+
+    # Behavioral check on fleet.cancel_robot_mission: signs latest dispatched grant
+    sent_payloads: list[dict | None] = []
+    events_added: list[tuple] = []
+
+    class _FakeLink:
+        async def cancel_mission(self, tenant_id, device_uuid, payload=None):
+            sent_payloads.append(payload)
+            return MissionPublishResult(published=True, robot_connected=True, sent_at=1_700_000_502.0)
+
+    class _FakeConn:
+        async def fetchrow(self, sql, *args):
+            if "FROM robot_enrollments" in sql:
+                return {
+                    "device_uuid": ROVER_UUID,
+                    "tenant_id": "acme",
+                    "state": "active",
+                    "password_enc": b"x",
+                    "created_by": "u1",
+                    "created_at": None,
+                    "updated_at": None,
+                    "rotated_at": None,
+                }
+            if "FROM robot_events" in sql:
+                return {"details": {"grant_id": "grant-99", "grant_hash": g_hash}}
+            return None
+
+        async def execute(self, sql, *args):
+            events_added.append((sql, args))
+            return "INSERT 0 1"
+
+    class _FakeDb:
+        @asynccontextmanager
+        async def tenant_tx(self, tenant_id):
+            yield _FakeConn()
+
+    svc = SimpleNamespace(db=_FakeDb(), link=_FakeLink(), signer=signer)
+    auth = AuthContext(user_id="op-1", tenant_id="acme", roles=["Viewer"])
+    res = asyncio.run(fleet.cancel_robot_mission(UUID(ROVER_UUID), body=None, auth=auth, svc=svc))
+    assert res.published is True
+    assert len(sent_payloads) == 1
+    assert sent_payloads[0] is not None
+    assert sent_payloads[0]["action"] == "CANCEL"
+    assert sent_payloads[0]["grant_id"] == "grant-99"
+    assert sent_payloads[0]["grant_hash"] == g_hash
+    assert sent_payloads[0]["signature"]
+
 

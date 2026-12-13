@@ -107,3 +107,26 @@ class EnrollmentRepo:
             device_uuid,
         )
         return [RobotEvent(**dict(r)) for r in rows]
+
+    async def latest_dispatched_grant(self, device_uuid: str) -> tuple[str, str] | None:
+        """Return (grant_id, grant_hash) from the most recent MISSION_DISPATCHED event."""
+        row = await self._conn.fetchrow(
+            "SELECT details FROM robot_events "
+            "WHERE device_uuid = $1 AND action = 'MISSION_DISPATCHED' "
+            "ORDER BY created_at DESC, id DESC LIMIT 1",
+            device_uuid,
+        )
+        if not row:
+            return None
+        details = row["details"]
+        if isinstance(details, str):
+            import json
+            try:
+                details = json.loads(details)
+            except ValueError:
+                return None
+        if not isinstance(details, dict):
+            return None
+        gid = str(details.get("grant_id") or "").strip()
+        ghash = str(details.get("grant_hash") or "").strip().lower()
+        return (gid, ghash) if (gid or ghash) else None

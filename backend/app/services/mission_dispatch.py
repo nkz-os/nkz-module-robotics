@@ -34,7 +34,7 @@ NON_DISPATCHABLE_OP_STATUSES = ("finished", "cancelled", "completed", "aborted")
 
 MAX_WINDOW_S = 8 * 3600.0
 MAX_SPEED_MPS = 2.0
-MAX_VERTICES = 64
+MAX_VERTICES = 512
 MIN_VERTICES = 3
 MIN_AREA_M2 = 10.0
 MAX_AREA_M2 = 10_000_000.0
@@ -154,6 +154,46 @@ class MissionSigner:
         signed["signature"] = sig_hex
         return signed
 
+    def sign_cancel(
+        self,
+        rover_id: str,
+        *,
+        grant_id: str = "",
+        grant_hash: str = "",
+        now_s: float | None = None,
+    ) -> dict[str, Any]:
+        """Sign an Ed25519 grant revocation cancel payload (PND-750, contract v1.35)."""
+        import time
+
+        gid = grant_id.strip()
+        ghash = grant_hash.strip().lower()
+        if not gid and not ghash:
+            raise ValueError("sign_cancel requires grant_id or grant_hash")
+        unsigned: dict[str, Any] = {
+            "v": 1,
+            "action": "CANCEL",
+            "rover_id": rover_id,
+            "issued_at": float(now_s if now_s is not None else time.time()),
+            "issuer_key_id": self.key_id,
+            "signature": "",
+        }
+        if gid:
+            unsigned["grant_id"] = gid
+        if ghash:
+            unsigned["grant_hash"] = ghash
+        sig_hex = self._key.sign(canonical_bytes(unsigned)).hex()
+        signed = dict(unsigned)
+        signed["signature"] = sig_hex
+        return signed
+
+
+def extract_parcel_id(entity: dict[str, Any]) -> str | None:
+    """Read parcel relationship from either canonical hasAgriParcel or legacy refAgriParcel."""
+    raw = _orion_attr(entity, "hasAgriParcel") or _orion_attr(entity, "refAgriParcel")
+    if isinstance(raw, str) and raw.strip():
+        return raw.strip()
+    return None
+
 
 def _orion_attr(entity: dict[str, Any], name: str) -> Any:
     """Read an NGSI-LD attribute regardless of short/prefixed/full-IRI compaction."""
@@ -216,13 +256,31 @@ def _segments_intersect(p1: list[float], p2: list[float], p3: list[float], p4: l
 
 def _polygon_is_simple(vertices: list[list[float]]) -> bool:
     n = len(vertices)
+    eps = 1e-12
+    mins_x = [0.0] * n
+    maxs_x = [0.0] * n
+    mins_y = [0.0] * n
+    maxs_y = [0.0] * n
+    for i in range(n):
+        x1, y1 = vertices[i]
+        x2, y2 = vertices[(i + 1) % n]
+        if x1 <= x2:
+            mins_x[i], maxs_x[i] = x1 - eps, x2 + eps
+        else:
+            mins_x[i], maxs_x[i] = x2 - eps, x1 + eps
+        if y1 <= y2:
+            mins_y[i], maxs_y[i] = y1 - eps, y2 + eps
+        else:
+            mins_y[i], maxs_y[i] = y2 - eps, y1 + eps
     for i in range(n):
         a1, a2 = vertices[i], vertices[(i + 1) % n]
-        for j in range(i + 1, n):
-            b1, b2 = vertices[j], vertices[(j + 1) % n]
-            if j == i + 1 or (i == 0 and j == n - 1):
+        ax0, ax1, ay0, ay1 = mins_x[i], maxs_x[i], mins_y[i], maxs_y[i]
+        for j in range(i + 2, n):
+            if i == 0 and j == n - 1:
                 continue
-            if _segments_intersect(a1, a2, b1, b2):
+            if ax1 < mins_x[j] or maxs_x[j] < ax0 or ay1 < mins_y[j] or maxs_y[j] < ay0:
+                continue
+            if _segments_intersect(a1, a2, vertices[j], vertices[(j + 1) % n]):
                 return False
     return True
 
@@ -635,7 +693,7 @@ def translate_operation_to_bundle(
                 _add_keepout(kid, ring, reason)
 
     op_id = str(operation_entity.get("id") or "")
-    parcel_id = _orion_attr(operation_entity, "hasAgriParcel")
+    parcel_id = extract_parcel_id(operation_entity)
     g_id = grant_id or f"grant-{uuid.uuid4().hex[:12]}"
     m_id = mission_id or f"mission-{uuid.uuid4().hex[:12]}"
 
