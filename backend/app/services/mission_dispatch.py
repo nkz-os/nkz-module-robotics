@@ -35,6 +35,7 @@ NON_DISPATCHABLE_OP_STATUSES = ("finished", "cancelled", "completed", "aborted")
 MAX_WINDOW_S = 8 * 3600.0
 MAX_SPEED_MPS = 2.0
 MAX_VERTICES = 512
+MAX_TOTAL_VERTICES = 4096
 MIN_VERTICES = 3
 MIN_AREA_M2 = 10.0
 MAX_AREA_M2 = 10_000_000.0
@@ -691,6 +692,12 @@ def translate_operation_to_bundle(
             for part_idx, ring in enumerate(rings):
                 kid = base_id if len(rings) == 1 else f"{base_id}-{part_idx + 1}"
                 _add_keepout(kid, ring, reason)
+
+    total_vertices = len(geofence) + sum(len(k["polygon"]) for k in keepouts)
+    if total_vertices > MAX_TOTAL_VERTICES:
+        raise MissionBuildError(
+            f"Grant has {total_vertices} total polygon vertices (maximum {MAX_TOTAL_VERTICES})"
+        )
 
     op_id = str(operation_entity.get("id") or "")
     parcel_id = extract_parcel_id(operation_entity)

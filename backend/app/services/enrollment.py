@@ -58,6 +58,8 @@ async def enroll(svc: Services, *, tenant_id: str, device_uuid: str, actor: str)
         except AlreadyEnrolled:
             raise _http(status.HTTP_409_CONFLICT, "Robot already enrolled") from None
         await repo.add_event(device_uuid, tenant_id, "ENROLLED", actor, None)
+    if getattr(svc, "link", None) is not None and getattr(svc.link, "state", None) is not None:
+        svc.link.state.mark_enrolled(tenant_id, device_uuid)
     schedule_apply(svc)
     logger.info("robot enrolled", extra={"device_uuid": device_uuid, "tenant_id": tenant_id})
     return IssuedCredential(device_uuid, password)
@@ -84,6 +86,8 @@ async def unenroll(svc: Services, *, tenant_id: str | None, device_uuid: str, ac
             return False
         await repo.delete(device_uuid)
         await repo.add_event(device_uuid, row.tenant_id, "UNENROLLED", actor, {"reason": reason})
+    if getattr(svc, "link", None) is not None and getattr(svc.link, "state", None) is not None:
+        svc.link.state.mark_unenrolled(row.tenant_id, device_uuid)
     schedule_apply(svc)
     logger.info("robot unenrolled", extra={"device_uuid": device_uuid, "reason": reason})
     return True
@@ -107,6 +111,8 @@ async def apply_acl(svc: Services) -> bool:
     async with _apply_lock:
         async with svc.db.platform_tx() as conn:
             rows = await EnrollmentRepo(conn).list_all()
+        if getattr(svc, "link", None) is not None and getattr(svc.link, "state", None) is not None:
+            svc.link.state.sync_enrollments((r.tenant_id, r.device_uuid) for r in rows)
         robots = []
         for row in rows:
             try:
