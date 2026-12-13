@@ -155,7 +155,28 @@ async def _enrolled(svc: Services, tenant_id: str, device_uuid: str):
         row = await EnrollmentRepo(conn).get(device_uuid)
     if row is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Robot not enrolled")
+    state = getattr(getattr(svc, "link", None), "state", None)
+    if state is not None:
+        state.mark_enrolled(tenant_id, device_uuid)
     return row
+
+
+async def _ensure_enrolled_for_safety(svc: Services, tenant_id: str, device_uuid: str) -> None:
+    """Authorize E-Stop / Cancel from in-memory LiveState first so a PostgreSQL outage
+    never blocks safety stops while preserving strict per-tenant isolation (R3)."""
+    state = getattr(getattr(svc, "link", None), "state", None)
+    if state is not None and state.is_enrolled(tenant_id, device_uuid):
+        return
+    try:
+        await _enrolled(svc, tenant_id, device_uuid)
+    except HTTPException:
+        raise
+    except Exception:
+        logger.error("Enrollment DB check failed during safety stop", exc_info=True)
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "Database unavailable; use the local E-Stop",
+        ) from None
 
 
 @router.get("/robots")
@@ -213,7 +234,7 @@ async def unenroll_robot(device_uuid: UUID, auth: AuthContext = Depends(_admin),
 
 @router.post("/robots/{device_uuid}/estop", response_model=EstopOut)
 async def estop_robot(device_uuid: UUID, auth: AuthContext = Depends(_viewer), svc: Services = Depends(get_services)):
-    await _enrolled(svc, auth.tenant_id, str(device_uuid))
+    await _ensure_enrolled_for_safety(svc, auth.tenant_id, str(device_uuid))
     try:
         result = await svc.link.estop(auth.tenant_id, str(device_uuid))
     except LinkDown:
@@ -225,23 +246,34 @@ async def estop_robot(device_uuid: UUID, auth: AuthContext = Depends(_viewer), s
 
 @router.post("/actions/estop-all", response_model=EstopAllOut)
 async def estop_all(auth: AuthContext = Depends(_viewer), svc: Services = Depends(get_services)):
-    async with svc.db.tenant_tx(auth.tenant_id) as conn:
-        rows = await EnrollmentRepo(conn).list_tenant()
+    state = getattr(getattr(svc, "link", None), "state", None)
+    robot_ids = state.tenant_robot_ids(auth.tenant_id) if state is not None else []
+    if not robot_ids:
+        try:
+            async with svc.db.tenant_tx(auth.tenant_id) as conn:
+                rows = await EnrollmentRepo(conn).list_tenant()
+            robot_ids = [row.device_uuid for row in rows]
+        except Exception:
+            logger.error("Enrollment DB query failed during estop-all", exc_info=True)
+            raise HTTPException(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                "Database unavailable; use the local E-Stop",
+            ) from None
     # all robots at once: one unreachable robot must not delay the stop of the others
-    outcomes = await asyncio.gather(*(svc.link.estop(auth.tenant_id, row.device_uuid) for row in rows),
+    outcomes = await asyncio.gather(*(svc.link.estop(auth.tenant_id, uid) for uid in robot_ids),
                                     return_exceptions=True)
     results, failed = [], []
-    for row, r in zip(rows, outcomes, strict=True):
+    for uid, r in zip(robot_ids, outcomes, strict=True):
         if isinstance(r, LinkDown):
-            failed.append(row.device_uuid)  # never folded into an "ok": the operator must see it
+            failed.append(uid)  # never folded into an "ok": the operator must see it
         elif isinstance(r, BaseException):
             raise r
         else:
-            results.append(EstopAllItem(device_uuid=row.device_uuid, published=r.published,
+            results.append(EstopAllItem(device_uuid=uid, published=r.published,
                                         robot_connected=r.robot_connected, sent_at=r.sent_at))
     logger.warning("E-Stop all requested", extra={"tenant_id": auth.tenant_id, "actor": auth.user_id,
                                                   "sent": len(results), "failed": len(failed)})
-    if rows and not results:
+    if robot_ids and not results:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Robot link is down; use the local E-Stop")
     return EstopAllOut(results=results, failed=failed)
 
@@ -381,30 +413,44 @@ async def dispatch_robot_mission(
     except MissionBuildError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from None
 
+    # R2: persist audit + grant_id/grant_hash BEFORE publishing to Zenoh so a DB write
+    # failure fails closed (mission never sent) and cancel always knows the active grant.
+    try:
+        async with svc.db.tenant_tx(auth.tenant_id) as conn:
+            await EnrollmentRepo(conn).add_event(
+                str(device_uuid),
+                auth.tenant_id,
+                "MISSION_DISPATCHED",
+                auth.user_id,
+                {
+                    "operation_id": body.operation_id,
+                    "grant_id": bundle.grant["id"],
+                    "grant_hash": bundle.mission["grant_hash"],
+                    "mission_id": bundle.mission["id"],
+                    "waypoints": bundle.waypoint_count,
+                    "requires_local_engage": body.requires_local_engage,
+                    "conditions_source": body.conditions.source,
+                    "overrides": sorted((overrides_map or {}).keys()),
+                },
+            )
+    except Exception:
+        logger.error("Audit DB write failed before mission dispatch", exc_info=True)
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "Audit log unavailable; mission not sent"
+        ) from None
+
+    state = getattr(getattr(svc, "link", None), "state", None)
+    if state is not None:
+        state.record_dispatched_grant(
+            auth.tenant_id, str(device_uuid), bundle.grant["id"], bundle.mission["grant_hash"]
+        )
+
     try:
         pub = await svc.link.dispatch_mission(
             auth.tenant_id, str(device_uuid), bundle.grant, bundle.mission, conditions=bundle.conditions
         )
     except LinkDown:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Robot link is down") from None
-
-    async with svc.db.tenant_tx(auth.tenant_id) as conn:
-        await EnrollmentRepo(conn).add_event(
-            str(device_uuid),
-            auth.tenant_id,
-            "MISSION_DISPATCHED",
-            auth.user_id,
-            {
-                "operation_id": body.operation_id,
-                "grant_id": bundle.grant["id"],
-                "grant_hash": bundle.mission["grant_hash"],
-                "mission_id": bundle.mission["id"],
-                "waypoints": bundle.waypoint_count,
-                "requires_local_engage": body.requires_local_engage,
-                "conditions_source": body.conditions.source,
-                "overrides": sorted((overrides_map or {}).keys()),
-            },
-        )
 
     return MissionDispatchOut(
         grant_id=bundle.grant["id"],
@@ -425,15 +471,25 @@ async def cancel_robot_mission(
     auth: AuthContext = Depends(_viewer),
     svc: Services = Depends(get_services),
 ):
-    """Send a mission cancel command over Zenoh, signing grant revocation when available (PND-750)."""
-    await _enrolled(svc, auth.tenant_id, str(device_uuid))
+    """Send a mission cancel command over Zenoh without blocking on PostgreSQL (R3 / PND-750)."""
+    await _ensure_enrolled_for_safety(svc, auth.tenant_id, str(device_uuid))
     grant_id = (body.grant_id or "").strip() if body else ""
     grant_hash = (body.grant_hash or "").strip().lower() if body else ""
+
+    state = getattr(getattr(svc, "link", None), "state", None)
+    if not grant_id and not grant_hash and state is not None:
+        cached = state.get_dispatched_grant(auth.tenant_id, str(device_uuid))
+        if cached:
+            grant_id, grant_hash = cached
+
     if not grant_id and not grant_hash:
-        async with svc.db.tenant_tx(auth.tenant_id) as conn:
-            latest = await EnrollmentRepo(conn).latest_dispatched_grant(str(device_uuid))
-        if latest:
-            grant_id, grant_hash = latest
+        try:
+            async with svc.db.tenant_tx(auth.tenant_id) as conn:
+                latest = await EnrollmentRepo(conn).latest_dispatched_grant(str(device_uuid))
+            if latest:
+                grant_id, grant_hash = latest
+        except Exception:
+            logger.warning("Could not query latest dispatched grant during cancel; falling back to unsigned CANCEL")
 
     cancel_payload: dict[str, Any] | None = None
     if svc.signer is not None and (grant_id or grant_hash):
@@ -447,16 +503,21 @@ async def cancel_robot_mission(
         raise HTTPException(
             status.HTTP_503_SERVICE_UNAVAILABLE, "Robot link is down; use the local E-Stop"
         ) from None
-    async with svc.db.tenant_tx(auth.tenant_id) as conn:
-        await EnrollmentRepo(conn).add_event(
-            str(device_uuid),
-            auth.tenant_id,
-            "MISSION_CANCELLED",
-            auth.user_id,
-            {
-                "grant_id": grant_id or None,
-                "grant_hash": grant_hash or None,
-                "signed_revocation": cancel_payload is not None,
-            },
-        )
+
+    # Best-effort audit after publish: a PostgreSQL outage must never fail a delivered cancel.
+    try:
+        async with svc.db.tenant_tx(auth.tenant_id) as conn:
+            await EnrollmentRepo(conn).add_event(
+                str(device_uuid),
+                auth.tenant_id,
+                "MISSION_CANCELLED",
+                auth.user_id,
+                {
+                    "grant_id": grant_id or None,
+                    "grant_hash": grant_hash or None,
+                    "signed_revocation": cancel_payload is not None,
+                },
+            )
+    except Exception:
+        logger.error("Audit DB write failed after mission cancel", exc_info=True)
     return MissionCancelOut(published=pub.published, robot_connected=pub.robot_connected, sent_at=pub.sent_at)

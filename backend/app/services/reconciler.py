@@ -57,6 +57,8 @@ class _OpSyncCursor:
 async def reconcile_once(svc: Services) -> dict:
     async with svc.db.platform_tx() as conn:
         rows = await EnrollmentRepo(conn).list_all()
+    if getattr(svc, "link", None) is not None and getattr(svc.link, "state", None) is not None:
+        svc.link.state.sync_enrollments((r.tenant_id, r.device_uuid) for r in rows)
     unenrolled: list[str] = []
     for row in rows:
         try:

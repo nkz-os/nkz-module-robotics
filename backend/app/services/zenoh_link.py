@@ -19,6 +19,7 @@ import logging
 import re
 import time
 from collections import defaultdict
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -70,7 +71,48 @@ class MissionPublishResult:
 class LiveState:
     robots: dict[tuple[str, str], RobotLive] = field(default_factory=dict)
     _listeners: dict[tuple[str, str], set[asyncio.Queue]] = field(default_factory=lambda: defaultdict(set))
+    enrolled_by_tenant: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
+    last_dispatched_grant: dict[tuple[str, str], tuple[str, str]] = field(default_factory=dict)
     link_up: bool = False
+
+    def sync_enrollments(self, pairs: Iterable[tuple[str, str]]) -> None:
+        fresh: dict[str, set[str]] = defaultdict(set)
+        for tenant_id, device_uuid in pairs:
+            fresh[tenant_id].add(device_uuid)
+        self.enrolled_by_tenant = fresh
+
+    def mark_enrolled(self, tenant_id: str, device_uuid: str) -> None:
+        self.enrolled_by_tenant[tenant_id].add(device_uuid)
+
+    def mark_unenrolled(self, tenant_id: str, device_uuid: str) -> None:
+        bucket = self.enrolled_by_tenant.get(tenant_id)
+        if bucket is not None:
+            bucket.discard(device_uuid)
+        self.last_dispatched_grant.pop((tenant_id, device_uuid), None)
+
+    def is_enrolled(self, tenant_id: str, device_uuid: str) -> bool:
+        return (
+            device_uuid in self.enrolled_by_tenant.get(tenant_id, ())
+            or (tenant_id, device_uuid) in self.robots
+        )
+
+    def tenant_robot_ids(self, tenant_id: str) -> list[str]:
+        ids = set(self.enrolled_by_tenant.get(tenant_id, ()))
+        for t, u in self.robots:
+            if t == tenant_id:
+                ids.add(u)
+        return sorted(ids)
+
+    def record_dispatched_grant(
+        self, tenant_id: str, device_uuid: str, grant_id: str, grant_hash: str
+    ) -> None:
+        gid = grant_id.strip()
+        ghash = grant_hash.strip().lower()
+        if gid or ghash:
+            self.last_dispatched_grant[(tenant_id, device_uuid)] = (gid, ghash)
+
+    def get_dispatched_grant(self, tenant_id: str, device_uuid: str) -> tuple[str, str] | None:
+        return self.last_dispatched_grant.get((tenant_id, device_uuid))
 
     def apply(self, key: str, payload: bytes | str, now: float | None = None) -> None:
         now = time.time() if now is None else now

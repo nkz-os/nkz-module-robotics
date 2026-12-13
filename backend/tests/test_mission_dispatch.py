@@ -718,3 +718,245 @@ def test_pnd750_sign_cancel_and_cancel_endpoint_revokes_latest_grant():
     assert sent_payloads[0]["signature"]
 
 
+def test_r2_dispatch_records_audit_before_publish_and_fails_closed_on_db_error():
+    import asyncio
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+    from uuid import UUID
+
+    from fastapi import HTTPException
+
+    from app.api import fleet
+    from app.middleware import AuthContext
+    from app.services.zenoh_link import LiveState, MissionPublishResult
+
+    signer = MissionSigner("nkz-platform-v1", TEST_SEED_HEX)
+    op = _sample_operation()
+    parcel = {
+        "id": op["hasAgriParcel"]["object"],
+        "type": "AgriParcel",
+        "location": {"type": "GeoProperty", "value": _sample_parcel_geom()},
+    }
+    order: list[str] = []
+
+    class _FakeOrion:
+        async def get_entity(self, eid):
+            return op if eid == op["id"] else parcel
+
+        async def close(self):
+            pass
+
+    class _OrderLink:
+        def __init__(self):
+            self.state = LiveState()
+            self.state.mark_enrolled("acme", ROVER_UUID)
+            self.calls = 0
+
+        async def dispatch_mission(self, tenant_id, device_uuid, grant, mission, conditions=None):
+            self.calls += 1
+            order.append("ZENOH_PUBLISH")
+            return MissionPublishResult(published=True, robot_connected=True, sent_at=1_700_000_600.0)
+
+    class _OrderConn:
+        def __init__(self, fail_insert: bool):
+            self._fail = fail_insert
+
+        async def fetchrow(self, sql, *args):
+            return {
+                "device_uuid": ROVER_UUID, "tenant_id": "acme", "state": "active",
+                "password_enc": b"x", "created_by": "u1", "created_at": None,
+                "updated_at": None, "rotated_at": None,
+            }
+
+        async def execute(self, sql, *args):
+            if "INSERT INTO robot_events" in sql:
+                if self._fail:
+                    raise RuntimeError("postgres write failed")
+                order.append("DB_AUDIT")
+            return "INSERT 0 1"
+
+    def _make_svc(fail_insert: bool):
+        class _Db:
+            @asynccontextmanager
+            async def tenant_tx(self, tenant_id):
+                yield _OrderConn(fail_insert)
+
+        link = _OrderLink()
+        return SimpleNamespace(db=_Db(), link=link, signer=signer, orion=lambda t: _FakeOrion()), link
+
+    body = fleet.MissionDispatchIn(
+        operation_id=op["id"],
+        implement="mister",
+        conditions=fleet.ConditionsIn(
+            tempero="OK", weather="CLEAR", vegetation="SHORT", source="operator_confirmed"
+        ),
+    )
+    auth = AuthContext(user_id="op-1", tenant_id="acme", roles=["Farmer"])
+
+    # Normal path: DB audit MUST be written strictly BEFORE Zenoh publish
+    svc_ok, link_ok = _make_svc(fail_insert=False)
+    res = asyncio.run(fleet.dispatch_robot_mission(UUID(ROVER_UUID), body, auth=auth, svc=svc_ok))
+    assert order == ["DB_AUDIT", "ZENOH_PUBLISH"]
+    assert link_ok.state.get_dispatched_grant("acme", ROVER_UUID) is not None
+    assert link_ok.state.get_dispatched_grant("acme", ROVER_UUID)[0] == res.grant_id
+
+    # DB write failure: fail closed (503) and NEVER publish to Zenoh
+    order.clear()
+    svc_fail, link_fail = _make_svc(fail_insert=True)
+    with pytest.raises(HTTPException) as exc_info:
+        asyncio.run(fleet.dispatch_robot_mission(UUID(ROVER_UUID), body, auth=auth, svc=svc_fail))
+    assert exc_info.value.status_code == 503
+    assert link_fail.calls == 0
+
+
+def test_r3_estop_estop_all_and_cancel_succeed_when_postgres_is_down():
+    import asyncio
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+    from uuid import UUID
+
+    from fastapi import HTTPException
+
+    from app.api import fleet
+    from app.middleware import AuthContext
+    from app.services.zenoh_link import EstopResult, LiveState, MissionPublishResult
+
+    signer = MissionSigner("nkz-platform-v1", TEST_SEED_HEX)
+    g_hash = "d" * 64
+
+    class _DeadDb:
+        @asynccontextmanager
+        async def tenant_tx(self, tenant_id):
+            raise ConnectionError("postgresql is down")
+            yield  # pragma: no cover
+
+    class _RecLink:
+        def __init__(self):
+            self.state = LiveState()
+            self.state.mark_enrolled("acme", ROVER_UUID)
+            self.state.record_dispatched_grant("acme", ROVER_UUID, "grant-live-1", g_hash)
+            self.estops: list[tuple[str, str]] = []
+            self.cancels: list[tuple[str, str, dict | None]] = []
+
+        async def estop(self, tenant_id, device_uuid):
+            self.estops.append((tenant_id, device_uuid))
+            return EstopResult(published=True, robot_connected=True, sent_at=1_700_000_700.0)
+
+        async def cancel_mission(self, tenant_id, device_uuid, payload=None):
+            self.cancels.append((tenant_id, device_uuid, payload))
+            return MissionPublishResult(published=True, robot_connected=True, sent_at=1_700_000_701.0)
+
+    link = _RecLink()
+    svc = SimpleNamespace(db=_DeadDb(), link=link, signer=signer)
+    auth = AuthContext(user_id="op-1", tenant_id="acme", roles=["Viewer"])
+
+    # 1. Single E-Stop succeeds with PostgreSQL completely down
+    e_res = asyncio.run(fleet.estop_robot(UUID(ROVER_UUID), auth=auth, svc=svc))
+    assert e_res.published is True
+    assert link.estops == [("acme", ROVER_UUID)]
+
+    # 2. E-Stop-All succeeds with PostgreSQL completely down
+    all_res = asyncio.run(fleet.estop_all(auth=auth, svc=svc))
+    assert [r.device_uuid for r in all_res.results] == [ROVER_UUID]
+    assert len(link.estops) == 2
+
+    # 3. Cancel succeeds with PostgreSQL completely down AND carries signed revocation from LiveState
+    c_res = asyncio.run(fleet.cancel_robot_mission(UUID(ROVER_UUID), body=None, auth=auth, svc=svc))
+    assert c_res.published is True
+    assert len(link.cancels) == 1
+    assert link.cancels[0][2] is not None
+    assert link.cancels[0][2]["grant_id"] == "grant-live-1"
+    assert link.cancels[0][2]["grant_hash"] == g_hash
+    assert link.cancels[0][2]["signature"]
+
+    # 4. Cross-tenant isolation holds even with PostgreSQL down (never publishes)
+    other_auth = AuthContext(user_id="u-other", tenant_id="other-tenant", roles=["Viewer"])
+    with pytest.raises(HTTPException) as exc_info:
+        asyncio.run(fleet.estop_robot(UUID(ROVER_UUID), auth=other_auth, svc=svc))
+    assert exc_info.value.status_code in (404, 503)
+    assert len(link.estops) == 2
+
+
+def test_role_gate_403_for_farmer_and_total_vertex_cap():
+    import asyncio
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+    from uuid import UUID
+
+    from fastapi import HTTPException
+
+    from app.api import fleet
+    from app.middleware import AuthContext
+    from app.services.mission_dispatch import MAX_TOTAL_VERTICES
+    from app.services.zenoh_link import LiveState
+
+    signer = MissionSigner("nkz-platform-v1", TEST_SEED_HEX)
+    op = _sample_operation()
+
+    class _FakeDb:
+        @asynccontextmanager
+        async def tenant_tx(self, tenant_id):
+            class _C:
+                async def fetchrow(self, sql, *args):
+                    return {
+                        "device_uuid": ROVER_UUID, "tenant_id": "acme", "state": "active",
+                        "password_enc": b"x", "created_by": "u1", "created_at": None,
+                        "updated_at": None, "rotated_at": None,
+                    }
+            yield _C()
+
+    svc = SimpleNamespace(db=_FakeDb(), link=SimpleNamespace(state=LiveState()), signer=signer)
+    farmer = AuthContext(user_id="f-1", tenant_id="acme", roles=["Farmer"])
+
+    for bad_kwargs in (
+        {"requires_local_engage": False},
+        {"on_authority_loss": "finish_pass_then_stop"},
+    ):
+        body = fleet.MissionDispatchIn(
+            operation_id=op["id"],
+            implement="mister",
+            conditions=fleet.ConditionsIn(
+                tempero="OK", weather="CLEAR", vegetation="SHORT", source="operator_confirmed"
+            ),
+            **bad_kwargs,
+        )
+        with pytest.raises(HTTPException) as exc_info:
+            asyncio.run(fleet.dispatch_robot_mission(UUID(ROVER_UUID), body, auth=farmer, svc=svc))
+        assert exc_info.value.status_code == 403
+
+    # Total vertex cap: 15 synthetic keepouts x 300 vertices > MAX_TOTAL_VERTICES (4096)
+    exclusions = []
+    for idx in range(15):
+        ring = _synthetic_concave_wgs84_ring(
+            300,
+            center_lon=-2.0908 + (idx % 5) * 0.00015,
+            center_lat=42.6341 + (idx // 5) * 0.00015,
+            r_outer_deg=0.00004,
+            r_inner_deg=0.00003,
+        )
+        exclusions.append({
+            "type": "Feature",
+            "geometry": {"type": "Polygon", "coordinates": [ring]},
+            "properties": {"id": f"ko-{idx}", "reason": "obstacle"},
+        })
+    op_many = {
+        **op,
+        "exclusionZones": {
+            "type": "Property",
+            "value": {"type": "FeatureCollection", "features": exclusions},
+        },
+    }
+    assert MAX_TOTAL_VERTICES == 4096
+    with pytest.raises(MissionBuildError, match="4096"):
+        translate_operation_to_bundle(
+            signer=signer,
+            rover_id=ROVER_UUID,
+            operation_entity=op_many,
+            parcel_geometry=_sample_parcel_geom(),
+            implement="mister",
+            conditions={"tempero": "OK", "weather": "CLEAR", "vegetation": "SHORT", "source": "operator_confirmed"},
+            now_s=1_700_000_000.0,
+        )
+
+
+
