@@ -24,6 +24,7 @@ from app.services.mission_dispatch import (
     POLICIES,
     MissionBuildError,
     _orion_attr,
+    extract_parcel_id,
     translate_operation_to_bundle,
 )
 from app.services.zenoh_link import LinkDown
@@ -86,6 +87,11 @@ class MissionDispatchOut(BaseModel):
     published: bool
     robot_connected: bool
     sent_at: float
+
+
+class MissionCancelIn(BaseModel):
+    grant_id: str | None = None
+    grant_hash: str | None = None
 
 
 class MissionCancelOut(BaseModel):
@@ -281,7 +287,7 @@ async def list_planned_operations(
                 id=op_id,
                 operation_type=_orion_attr(e, "operationType"),
                 status=_orion_attr(e, "status"),
-                parcel_id=_orion_attr(e, "hasAgriParcel"),
+                parcel_id=extract_parcel_id(e),
                 planned_start=str(planned) if planned else None,
                 has_route=has_route,
             )
@@ -328,10 +334,10 @@ async def dispatch_robot_mission(
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Operation not found")
 
         parcel_geom: dict[str, Any] | None = None
-        parcel_id = _orion_attr(op_entity, "hasAgriParcel")
-        if isinstance(parcel_id, str) and parcel_id.strip():
+        parcel_id = extract_parcel_id(op_entity)
+        if parcel_id:
             try:
-                parcel = await orion.get_entity(parcel_id.strip())
+                parcel = await orion.get_entity(parcel_id)
             except httpx.HTTPStatusError as exc:
                 if exc.response.status_code == 404:
                     parcel = None
@@ -391,6 +397,7 @@ async def dispatch_robot_mission(
             {
                 "operation_id": body.operation_id,
                 "grant_id": bundle.grant["id"],
+                "grant_hash": bundle.mission["grant_hash"],
                 "mission_id": bundle.mission["id"],
                 "waypoints": bundle.waypoint_count,
                 "requires_local_engage": body.requires_local_engage,
@@ -414,17 +421,42 @@ async def dispatch_robot_mission(
 @router.post("/robots/{device_uuid}/missions/cancel", response_model=MissionCancelOut)
 async def cancel_robot_mission(
     device_uuid: UUID,
+    body: MissionCancelIn | None = None,
     auth: AuthContext = Depends(_viewer),
     svc: Services = Depends(get_services),
 ):
-    """Send a strict {"action": "CANCEL"} mission cancel command over Zenoh."""
+    """Send a mission cancel command over Zenoh, signing grant revocation when available (PND-750)."""
     await _enrolled(svc, auth.tenant_id, str(device_uuid))
+    grant_id = (body.grant_id or "").strip() if body else ""
+    grant_hash = (body.grant_hash or "").strip().lower() if body else ""
+    if not grant_id and not grant_hash:
+        async with svc.db.tenant_tx(auth.tenant_id) as conn:
+            latest = await EnrollmentRepo(conn).latest_dispatched_grant(str(device_uuid))
+        if latest:
+            grant_id, grant_hash = latest
+
+    cancel_payload: dict[str, Any] | None = None
+    if svc.signer is not None and (grant_id or grant_hash):
+        cancel_payload = svc.signer.sign_cancel(
+            str(device_uuid), grant_id=grant_id, grant_hash=grant_hash
+        )
+
     try:
-        pub = await svc.link.cancel_mission(auth.tenant_id, str(device_uuid))
+        pub = await svc.link.cancel_mission(auth.tenant_id, str(device_uuid), payload=cancel_payload)
     except LinkDown:
         raise HTTPException(
             status.HTTP_503_SERVICE_UNAVAILABLE, "Robot link is down; use the local E-Stop"
         ) from None
     async with svc.db.tenant_tx(auth.tenant_id) as conn:
-        await EnrollmentRepo(conn).add_event(str(device_uuid), auth.tenant_id, "MISSION_CANCELLED", auth.user_id, None)
+        await EnrollmentRepo(conn).add_event(
+            str(device_uuid),
+            auth.tenant_id,
+            "MISSION_CANCELLED",
+            auth.user_id,
+            {
+                "grant_id": grant_id or None,
+                "grant_hash": grant_hash or None,
+                "signed_revocation": cancel_payload is not None,
+            },
+        )
     return MissionCancelOut(published=pub.published, robot_connected=pub.robot_connected, sent_at=pub.sent_at)
